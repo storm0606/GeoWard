@@ -14,7 +14,13 @@
 
 ## 获取与安装
 
-从 [GitHub Releases](https://github.com/storm0606/GeoWard/releases) 下载与 Linux 架构匹配的安装包和 SHA256 校验文件。按 [部署与 SSH 管理](docs/install-management.md) 验证、解包并安装。预览版本不建议直接用于生产；先在隔离测试机验收。
+在 Linux 服务器的真实 SSH 终端执行以下一条命令（root，需已安装 curl）：
+
+```sh
+curl -q -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/storm0606/GeoWard/main/install.sh -o geoward-install.sh && sh geoward-install.sh --install-deps
+```
+
+非 root 将最后的 `sh` 改为 `sudo sh`。脚本自动选择 amd64/arm64，从 [GitHub Releases](https://github.com/storm0606/GeoWard/releases) 下载固定版本，用脚本内置 SHA256 校验，再验证包内文件并安装。首次需自定义管理员账号及密码；不自动启用地域限制或公网面板。`--with-waf` 可安装增强组件；`--check` 只下载校验，不改系统。预览版本先在隔离测试机验收。详见 [部署与 SSH 管理](docs/install-management.md)。
 
 ## 快速使用（本机，不改防火墙）
 

@@ -2,7 +2,19 @@
 
 本地发行包支持 Linux amd64 / arm64，无需安装 Docker、PostgreSQL 或 Redis。安装器默认仅启动本机回环管理面板、回滚/恢复及内核采样与快照定时器，不启用新地域规则、不改变原有防火墙、代理、Web 服务或云安全组；增强 WAF 不自动运行。正式上线前仍需逐台验收。
 
-## 构建发行包及一键安装
+## 在线 Shell 一键安装（推荐）
+
+在 Linux 的真实 SSH 终端（root）执行一条命令，需已有 curl、bash、tar、sha256sum 和系统 CA 证书：
+
+```sh
+curl -q -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/storm0606/GeoWard/main/install.sh -o geoward-install.sh && sh geoward-install.sh --install-deps
+```
+
+非 root 将 `sh geoward-install.sh` 改为 `sudo sh geoward-install.sh`。该命令先下载脚本到本地，再启动脚本；可以先查看文件内容后再执行，不使用 `curl | sh`。根目录 `install.sh` 是 POSIX sh 引导脚本，选择已发布的固定版本、CPU 架构，限制 TLS/下载大小/超时，用脚本内固定的 SHA256 验证下载，再将包交给原有 Bash 安装器。下载失败或摘要错误立即停止，私有临时目录自动清除。脚本不执行随意的 URL，不安装编译器。`--install-deps` 仅授权在 apt 系统中补装缺失的 nftables、sqlite3；其他发行版须先安装所需系统工具。`--check` 无需 root，仅验包；`--with-waf` 选装增强模块但不启动。
+
+首次安装时必须从 SSH 终端输入自定义管理员账号及两次密码，自动生成安全入口与独立 API Key；初始仅绑定 127.0.0.1:8787，防火墙默认不启用。再次在已有安装执行同一包会按原安装器保留凭据及配置。上线前仍需测试主机验收。
+
+## 离线构建发行包及安装
 
 在项目目录（Go 1.27.5）：
 ```sh
@@ -22,7 +34,7 @@ bash install.sh --check
 sudo bash install.sh
 ```
 
-如明确允许安装必要的 apt 包，可一键执行 `sudo bash install.sh --install-deps`（仅缺失 nftables / sqlite3，不全量升级）。可选 `--with-waf` 安装独立增强二进制但不启动。不直接执行网络 URL 提供的脚本；官方开发预览包在 [GitHub Releases](https://github.com/storm0606/GeoWard/releases) 发布；暂不支持自动联网更新。
+如明确允许安装必要的 apt 包，可一键执行 `sudo bash install.sh --install-deps`（仅缺失 nftables / sqlite3，不全量升级）。可选 `--with-waf` 安装独立增强二进制但不启动。在线引导仅下载已固定摘要的官方包；官方开发预览包在 [GitHub Releases](https://github.com/storm0606/GeoWard/releases) 发布；暂不支持自动联网更新。
 
 安装固定路径 /opt/geoward/releases/<版本和包校验前缀>，/usr/local/bin/geoward 和 geowardctl 指向当前发行版；旧版本归档保留。升级不会重置管理员凭据、安全入口、数据库、地域配置或主动改写生产代理。安装器查找同名组件并拒绝接管；重复安装保留凭证。安装结束操作系统既有服务不重启。增强代理承载实际流量时拒绝在线升级，先将前置代理安全切回源站。
 

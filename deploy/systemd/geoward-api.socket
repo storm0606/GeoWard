@@ -1,0 +1,14 @@
+[Unit]
+Description=GeoWard 本机只读业务接入 Socket
+ConditionPathExists=!/var/lib/geoward/suspended
+[Socket]
+ListenStream=/run/geoward-api/api.sock
+SocketUser=root
+SocketGroup=geoward-clients
+SocketMode=0660
+DirectoryMode=0755
+Backlog=32
+RemoveOnStop=yes
+Accept=no
+[Install]
+WantedBy=sockets.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=GeoWard 恢复最近确认的规则
+After=nftables.service
+Before=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/geoward restore
+RemainAfterExit=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN
+ProtectSystem=strict
+ReadWritePaths=/var/lib/geoward /var/lib/geoward-access
+ProtectHome=yes
+[Install]
+WantedBy=multi-user.target

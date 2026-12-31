@@ -1,0 +1,26 @@
+.build/
+dist/
+*.db
+*.db-shm
+*.db-wal
+*.collect.lock
+draft.json
+policy.local.json
+*.token
+.DS_Store
+
+# 本机配置、凭据、运行数据与离线包
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.xdb
+*.mmdb
+*.sqlite
+*.sqlite3
+*.log
+*.tar.gz
+*.tar.gz.sha256

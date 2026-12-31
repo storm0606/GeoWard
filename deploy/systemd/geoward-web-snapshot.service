@@ -1,0 +1,17 @@
+[Unit]
+ConditionPathExists=!/var/lib/geoward/suspended
+Description=GeoWard 生成 Web 安全统计快照
+[Service]
+Type=oneshot
+User=geoward-log
+SupplementaryGroups=geoward-api-data
+Group=geoward-stats
+ExecStart=/usr/local/bin/geoward web-snapshot --api-readable --db /var/lib/geoward-log/web.db --out-dir /var/lib/geoward-stats
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/geoward-log /var/lib/geoward-stats
+PrivateTmp=yes
+MemoryMax=50M
+TimeoutStartSec=120

@@ -1,0 +1,9 @@
+[Unit]
+ConditionPathExists=!/var/lib/geoward/suspended
+Description=GeoWard Web 安全快照定时更新
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=5min
+AccuracySec=10s
+[Install]
+WantedBy=timers.target

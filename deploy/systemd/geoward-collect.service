@@ -1,0 +1,17 @@
+[Unit]
+ConditionPathExists=!/var/lib/geoward/suspended
+Description=GeoWard 增量采集内核采样日志
+[Service]
+Type=oneshot
+User=geoward-log
+Group=geoward-log
+SupplementaryGroups=systemd-journal geoward-api-data
+ExecStart=/usr/local/bin/geoward collect --api-readable --db /var/lib/geoward-log/events.db
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/geoward-log
+PrivateTmp=yes
+MemoryMax=50M
+TimeoutStartSec=60

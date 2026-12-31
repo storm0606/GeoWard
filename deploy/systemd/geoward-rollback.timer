@@ -1,0 +1,9 @@
+[Unit]
+Description=GeoWard 独立超时回滚检查
+[Timer]
+OnBootSec=5s
+OnUnitInactiveSec=5s
+AccuracySec=1s
+Unit=geoward-rollback.service
+[Install]
+WantedBy=timers.target

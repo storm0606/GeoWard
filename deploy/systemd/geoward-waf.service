@@ -1,0 +1,18 @@
+[Unit]
+Description=GeoWard 可选增强 Web 防护（Coraza）
+After=network.target
+[Service]
+User=geoward-waf
+Group=geoward-waf
+EnvironmentFile=/etc/geoward-web/waf.env
+ExecStart=/usr/local/bin/geoward-waf --listen 127.0.0.1:8790 --upstream ${UPSTREAM} --mode ${MODE} --body-limit ${BODY_LIMIT} --concurrency ${CONCURRENCY} --trusted-proxy=${TRUSTED_PROXY} --log-file /var/lib/geoward-waf/access.jsonl
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/geoward-waf
+PrivateTmp=yes
+MemoryMax=256M
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target

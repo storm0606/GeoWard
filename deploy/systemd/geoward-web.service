@@ -1,0 +1,20 @@
+[Unit]
+ConditionPathExists=!/var/lib/geoward/suspended
+Description=GeoWard 非特权本地 Web 工作台
+After=network.target
+[Service]
+User=geoward-ui
+Group=geoward-ui
+SupplementaryGroups=geoward-stats geoward-access
+EnvironmentFile=/etc/geoward/panel.env
+ExecStart=/usr/local/bin/geoward serve --listen=${LISTEN} --draft=/var/lib/geoward-ui/draft.json --entry-file=/var/lib/geoward-ui/entry --admin-file=/etc/geoward-ui/admin.json --stats-dir=/var/lib/geoward-stats --public-host=${PUBLIC_HOST} --tls-cert=${TLS_CERT} --tls-key=${TLS_KEY} --trusted-proxy=${TRUSTED_PROXY} --geo-source=${GEO_SOURCE} --geo-source6=${GEO_SOURCE6} --geo-format=${GEO_FORMAT}
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/geoward-ui
+PrivateTmp=yes
+MemoryMax=50M
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target

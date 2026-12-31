@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>管理员登录 · 界卫</title><link rel="stylesheet" href="style.css"></head>
+<body class="login-body">
+<main class="login-main">
+  <div class="login-brand"><span class="login-shield"><svg viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M12 3 20 6v6c0 4.5-3.3 7.4-8 9-4.7-1.6-8-4.5-8-9V6l8-3Z"/><path d="M12 7v10M8 12h8"/></svg></span><div><b>界卫</b><small>GeoWard</small></div></div>
+  <div class="login-panel">
+    <h1>管理员登录</h1><p class="subtitle">验证身份后进入安全运维控制台。</p>
+    <form id="loginForm" method="post" action="api/login">
+      <div class="field"><label for="username">管理员账号</label><input id="username" name="username" autocomplete="username" maxlength="32" required autofocus></div>
+      <div class="field"><label for="password">密码</label><input id="password" name="password" type="password" autocomplete="current-password" maxlength="256" required></div>
+      <button class="action" id="submitLogin" type="submit">登录</button>
+      <p id="loginError" class="login-error" role="alert" aria-live="polite"></p>
+    </form>
+  </div>
+  <p class="login-foot">忘记密码？请通过 SSH 管理菜单重置。</p>
+</main>
+<script src="login.js" defer></script>
+</body></html>

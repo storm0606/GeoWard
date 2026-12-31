@@ -1,0 +1,10 @@
+[Unit]
+Description=GeoWard 撤销过期未确认规则
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/geoward expire
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_CHOWN
+ProtectSystem=strict
+ReadWritePaths=/var/lib/geoward /var/lib/geoward-access
+ProtectHome=yes

@@ -1,0 +1,10 @@
+[Unit]
+ConditionPathExists=!/var/lib/geoward/suspended
+Description=GeoWard Web 日志增量采集 %i
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=15s
+RandomizedDelaySec=5s
+AccuracySec=1s
+[Install]
+WantedBy=timers.target

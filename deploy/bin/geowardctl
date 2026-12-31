@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# SSH 管理菜单；仅管理界卫，禁止操作系统或其他代理/防火墙。
+set -euo pipefail
+[[ $(id -u) -eq 0 ]] || { echo "使用 sudo geowardctl"; exit 1; }
+marker=/etc/geoward/installed
+[[ -f "$marker" ]] || { echo "未发现本安装器的安装记录"; exit 1; }
+entry_file=/var/lib/geoward-ui/entry
+admin_file=/etc/geoward-ui/admin.json
+api_key_file=/etc/geoward-api/key.sha256
+geo=/usr/local/bin/geoward
+# 由已校验安装包中的同目录辅助脚本提供终端输入。
+source "$(dirname -- "$(readlink -f -- "$0")")/admin-prompt.sh"
+say_entry(){ echo "安全入口: /$("$geo" entry --file "$entry_file" --action show)/"; }
+active_own_units(){ systemctl list-units --state=active --no-legend --no-pager 'geoward-*' | awk '$1 ~ /^geoward-.*\.(service|timer|socket)$/ {print $1}'; }
+own_units(){ systemctl list-unit-files --no-legend --no-pager 'geoward-*' | awk '$1 ~ /^geoward-.*\.(service|timer|socket)$/ {print $1}'; }
+start_collectors(){
+ systemctl start geoward-collect.timer geoward-snapshot.timer
+ while IFS= read -r unit; do
+   case "$unit" in geoward-web-collect@*.timer|geoward-web-snapshot.timer)
+     if [[ "$unit" != 'geoward-web-collect@.timer' ]] && systemctl is-enabled --quiet "$unit"; then systemctl start "$unit"; fi;;
+   esac
+ done < <(own_units)
+}
+run(){
+ case "$1" in
+ status) "$geo" version; systemctl status geoward-web.service geoward-rollback.timer geoward-api.socket geoward-api.service --no-pager || true; "$geo" status;;
+ entry) say_entry;;
+ reset-entry) val=$("$geo" entry --file "$entry_file" --action reset); echo "新安全入口: /$val/"; echo "旧入口已失效，管理员密码未变";;
+ reset-password)
+   val=$("$geo" admin --file "$admin_file" --action reset)
+   printf '管理员账号：%s\n新密码：%s\n旧会话已失效，请妥善保存。\n' "$("$geo" admin --file "$admin_file" --action username)" "$val";;
+ reset-api-key)
+   set +x; unset key
+   key=$("$geo" api-key --file "$api_key_file" --action reset)
+   printf '新 API Key（仅本次显示）：%s\n旧 Key 已失效，请同步更新本机接入应用。\n' "$key"
+   unset key;;
+ reset-admin)
+   echo "重新设定管理员用户名和密码，所有现有会话将失效。"
+   prompt_admin_credentials both || return 1
+   if ! printf '%s' "$admin_password" | "$geo" admin --file "$admin_file" --action reset --username "$admin_user" --password-stdin; then
+     unset admin_password admin_user; return 1
+   fi
+   unset admin_password; printf '管理员账号已更新为：%s；旧会话已失效。\n' "$admin_user"; unset admin_user;;
+ change-password)
+   prompt_admin_credentials password || return 1
+   if ! printf '%s' "$admin_password" | "$geo" admin --file "$admin_file" --action reset --password-stdin; then
+     unset admin_password; return 1
+   fi
+   unset admin_password; echo "密码已更新，旧会话已失效";;
+ start)
+   systemctl start geoward-rollback.timer
+   "$geo" resume
+   systemctl start geoward-restore.service geoward-web.service geoward-api.socket
+   start_collectors
+   echo "已启动核心；增强 WAF 独立启用";;
+ stop)
+   if systemctl is-active --quiet geoward-waf.service; then echo "增强 WAF 正在运行，先安全切回原站"; return 1; fi
+   "$geo" suspend
+   systemctl stop geoward-api.socket geoward-api.service
+   while IFS= read -r unit; do
+     case "$unit" in geoward-web.service|geoward-restore.service|geoward-rollback.timer|geoward-collect.timer|geoward-collect.service|geoward-snapshot.timer|geoward-snapshot.service|geoward-web-collect@*.timer|geoward-web-collect@*.service|geoward-web-snapshot.timer|geoward-web-snapshot.service) systemctl stop "$unit";; esac
+   done < <(active_own_units)
+   echo "暂停界卫，保留配置和统计；暂停状态不会重启自动解锁";;
+ restart)
+   systemctl start geoward-rollback.timer
+   "$geo" resume
+   systemctl restart geoward-web.service
+   systemctl start geoward-api.socket
+   if systemctl is-active --quiet geoward-api.service; then systemctl restart geoward-api.service; fi
+   start_collectors
+   echo "核心管理已刷新；未重启其他代理和业务";;
+ update|upgrade)
+   if [[ $# -lt 3 ]]; then echo "当前版本: $("$geo" version)"; echo "使用: geowardctl upgrade /path/geoward-linux-arch.tar.gz <独立核对的SHA256>"; return 0; fi
+   archive="$2"; sha="$3"
+   [[ -f "$archive" && "$sha" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "需要本地可信发行包和 SHA256"; return 1; }
+   actual=$(sha256sum -- "$archive" | cut -d' ' -f1)
+   [[ "$actual" = "${sha,,}" ]] || { echo "发行包 SHA256 不匹配"; return 1; }
+   tmp=$(mktemp -d /tmp/geoward-upgrade.XXXXXX)
+   # 仅信任管理员独立验证的发行包；再拒绝绝对路径、..、符号链接或设备。
+   tar -tzf "$archive" | awk '/^\//||/(^|\/)\.\.(\/|$)/{bad=1} END{exit bad}'
+   tar -tvzf "$archive" | awk 'substr($1,1,1)!="-"&&substr($1,1,1)!="d"{bad=1} END{exit bad}'
+   tar --no-same-owner --no-same-permissions -xzf "$archive" -C "$tmp"
+   test -f "$tmp/install.sh" && test -f "$tmp/SHA256SUMS"
+   if bash "$tmp/install.sh"; then rm -rf -- "$tmp"; else echo "升级失败，保留已校验的临时包以便排查"; return 1; fi;;
+ uninstall)
+   [[ "${2:-}" = "--yes" ]] || { echo "卸载会移除界卫专用保护规则并保留数据；确认后 geowardctl uninstall --yes"; return 1; }
+   if systemctl is-active --quiet geoward-waf.service; then echo "增强 WAF 运行中，先切回原站"; return 1; fi
+   "$geo" suspend
+   systemctl disable --now geoward-api.socket
+   systemctl stop geoward-api.service
+   while IFS= read -r unit; do
+     case "$unit" in geoward-web.service|geoward-restore.service|geoward-rollback.timer|geoward-collect.timer|geoward-snapshot.timer|geoward-web-collect@*.timer|geoward-web-snapshot.timer|geoward-waf.service) systemctl disable --now "$unit" || true;; esac
+   done < <(own_units)
+   while IFS= read -r unit; do
+     case "$unit" in geoward-web.service|geoward-restore.service|geoward-rollback.service|geoward-rollback.timer|geoward-collect.service|geoward-collect.timer|geoward-snapshot.service|geoward-snapshot.timer|geoward-web-collect@*.timer|geoward-web-collect@*.service|geoward-web-snapshot.timer|geoward-web-snapshot.service|geoward-waf.service) systemctl stop "$unit";; esac
+   done < <(active_own_units)
+   for name in geoward-api.socket geoward-api.service geoward-web.service geoward-restore.service geoward-rollback.timer geoward-rollback.service geoward-collect.timer geoward-collect.service geoward-snapshot.timer geoward-snapshot.service geoward-web-collect@.timer geoward-web-collect@.service geoward-web-snapshot.timer geoward-web-snapshot.service geoward-waf.service; do rm -f -- "/etc/systemd/system/$name"; done
+   for name in geoward geowardctl geoward-waf; do
+     p="/usr/local/bin/$name"; if [[ -L "$p" && "$(readlink "$p")" == /opt/geoward/releases/* ]]; then rm -- "$p"; fi
+   done
+   systemctl daemon-reload
+   rm -f -- "$marker"
+   echo "界卫服务已卸载；保留 /etc/geoward*、/var/lib/geoward* 和版本归档；未修改其他应用";;
+ *) echo "用法: geowardctl [status|start|stop|restart|update|upgrade|entry|reset-entry|reset-admin|reset-password|change-password|reset-api-key|uninstall]"; return 2;;
+ esac
+}
+if [[ $# -gt 0 ]]; then run "$@"; exit; fi
+# 菜单需要接住命令失败。用独立 Bash 执行，外层条件不会使内部的 errexit 失效。
+run_menu(){ "$BASH" "$0" "$@"; }
+while true; do
+ printf "\n界卫 SSH 管理\n1. 运行状态\n2. 启动\n3. 停止\n4. 重启管理服务\n5. 查看版本 / 更新说明\n6. 升级（本地校验包）\n7. 查看安全入口\n8. 重置安全入口\n9. 卸载\n10. 重置管理员账号及密码\n11. 修改管理员密码\n12. 随机重置管理员密码\n13. 随机重置本机 API Key\n0. 退出\n"
+ read -rp "请选择: " choice
+ case "$choice" in
+  1) run_menu status || true;; 2) run_menu start || true;;
+  3) read -rp "确认暂停界卫保护？输入 yes: " confirm; [[ "$confirm" != yes ]] || run_menu stop || true;;
+  4) run_menu restart || true;;5) run_menu update || true;;
+  6) read -rp "发行包路径: " archive; read -rp "独立核对 SHA256: " sha; run_menu upgrade "$archive" "$sha" || true;;
+  7) run_menu entry || true;;8) read -rp "旧入口将立即失效，输入 yes: " confirm; [[ "$confirm" != yes ]] || run_menu reset-entry || true;;
+  9) read -rp "卸载将释放界卫保护规则，保留数据，输入 yes: " confirm; if [[ "$confirm" = yes ]] && run_menu uninstall --yes; then exit; fi;;
+  10) read -rp "确认重置管理员账号和密码？输入 yes: " confirm; [[ "$confirm" != yes ]] || run_menu reset-admin || true;;
+  11) run_menu change-password || true;;
+  12) read -rp "确认撤销所有管理员会话？输入 yes: " confirm; [[ "$confirm" != yes ]] || run_menu reset-password || true;;
+  13) read -rp "确认重置本机 API Key 并使旧 Key 失效？输入 yes: " confirm; [[ "$confirm" != yes ]] || run_menu reset-api-key || true;;
+  0) exit;; *) echo "无效选项";;
+ esac
+done

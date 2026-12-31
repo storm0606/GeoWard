@@ -1,0 +1,18 @@
+[Unit]
+ConditionPathExists=!/var/lib/geoward/suspended
+Description=GeoWard 增量采集指定 Web 日志 %i
+[Service]
+Type=oneshot
+User=geoward-log
+SupplementaryGroups=geoward-api-data
+Group=geoward-log
+EnvironmentFile=/etc/geoward-web/logs/%i.env
+ExecStart=/usr/local/bin/geoward web-collect --api-readable --db /var/lib/geoward-log/web.db --source %i --log ${LOG_PATH} --format ${LOG_FORMAT}
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/geoward-log
+PrivateTmp=yes
+MemoryMax=50M
+TimeoutStartSec=60

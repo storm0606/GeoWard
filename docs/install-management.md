@@ -1,4 +1,4 @@
-# 界卫一键部署、安全入口与 SSH 管理（0.1.6-dev）
+# 界卫一键部署、安全入口与 SSH 管理（0.1.7-dev）
 
 本地发行包支持 Linux amd64 / arm64，无需安装 Docker、PostgreSQL 或 Redis。安装器默认仅启动本机回环管理面板、回滚/恢复及内核采样与快照定时器，不启用新地域规则、不改变原有防火墙、代理、Web 服务或云安全组；增强 WAF 不自动运行。正式上线前仍需逐台验收。
 
@@ -19,16 +19,16 @@ curl -q -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercont
 在项目目录（Go 1.27.5）：
 ```sh
 bash tools/package.sh
-# .build/packages/geoward-0.1.6-dev-linux-amd64.tar.gz
-# .build/packages/geoward-0.1.6-dev-linux-arm64.tar.gz
-# 每个包附独立 SHA256 文件。
+# .build/packages/geoward-0.1.7-dev-linux-amd64.tar.gz
+# .build/packages/geoward-0.1.7-dev-linux-arm64.tar.gz
+# 每个包附独立 SHA256 文件；README 与 docs 仅保留于 GitHub。
 ```
 
 将正确架构的压缩包和独立校验值上传至授权服务器。先对照可信渠道提供的 SHA256，再解包：
 ```sh
-sha256sum -c geoward-0.1.6-dev-linux-amd64.tar.gz.sha256
+sha256sum -c geoward-0.1.7-dev-linux-amd64.tar.gz.sha256
 mkdir -p geoward-package
-tar -xzf geoward-0.1.6-dev-linux-amd64.tar.gz -C geoward-package
+tar -xzf geoward-0.1.7-dev-linux-amd64.tar.gz -C geoward-package
 cd geoward-package
 bash install.sh --check
 sudo bash install.sh
@@ -80,7 +80,7 @@ sudo geowardctl stop
 sudo geowardctl restart
 sudo geowardctl entry
 sudo geowardctl reset-entry
-sudo geowardctl upgrade /path/geoward-0.1.6-dev-linux-amd64.tar.gz <独立校验的SHA256>
+sudo geowardctl upgrade /path/geoward-0.1.7-dev-linux-amd64.tar.gz <独立校验的SHA256>
 sudo geowardctl uninstall --yes
 ```
 

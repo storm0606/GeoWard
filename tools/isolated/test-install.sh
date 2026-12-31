@@ -12,7 +12,7 @@ case "$1" in
 esac
 STUB
 chmod +x /usr/local/bin/systemctl
-archive="/packages/${1:-geoward-0.1.6-dev-linux-amd64.tar.gz}"
+archive="/packages/${1:-geoward-0.1.7-dev-linux-amd64.tar.gz}"
 test -f "$archive"
 (cd /packages && sha256sum -c "$(basename "$archive").sha256")
 tar -xzf "$archive" -C /tmp/pkg

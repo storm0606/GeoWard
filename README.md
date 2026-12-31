@@ -1,6 +1,6 @@
 # 界卫（GeoWard）
 
-为低内存 Linux 服务器设计的独立地域防火墙。核心遵循 geoip-shell 的内核过滤/短时任务设计，借鉴 nftgeo 的规则预检和撤销机制。当前 0.1.6-dev 为开源开发预览，尚未经真实生产服务器长期验收。
+为低内存 Linux 服务器设计的独立地域防火墙。核心遵循 geoip-shell 的内核过滤/短时任务设计，借鉴 nftgeo 的规则预检和撤销机制。当前 0.1.7-dev 为开源开发预览，尚未经真实生产服务器长期验收。
 
 ## 已实现
 
@@ -20,7 +20,7 @@
 curl -q -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercontent.com/storm0606/GeoWard/main/install.sh -o geoward-install.sh && sh geoward-install.sh --install-deps
 ```
 
-非 root 将最后的 `sh` 改为 `sudo sh`。建议 Ubuntu 24.04 LTS 或 Debian 12/13；已停止常规安全维护的 Debian 10/11 不支持。脚本自动选择 amd64/arm64，从 [GitHub Releases](https://github.com/storm0606/GeoWard/releases) 下载固定版本，用脚本内置 SHA256 校验，再验证包内文件并安装。首次需自定义管理员账号及密码；不自动启用地域限制或公网面板。`--with-waf` 可安装增强组件；`--check` 只下载校验，不改系统。预览版本先在隔离测试机验收。详见 [部署与 SSH 管理](docs/install-management.md)。
+非 root 将最后的 `sh` 改为 `sudo sh`。建议 Ubuntu 24.04 LTS 或 Debian 12/13；已停止常规安全维护的 Debian 10/11 不支持。脚本自动选择 amd64/arm64，从 [GitHub Releases](https://github.com/storm0606/GeoWard/releases) 下载固定版本，用脚本内置 SHA256 校验，再验证包内文件并安装。首次需自定义管理员账号及密码；不自动启用地域限制或公网面板。`--with-waf` 可安装增强组件；`--check` 只下载校验，不改系统。运行安装包不含 README 或 docs 开发与使用文档，仅包含所需程序、脚本、系统服务及许可证；文档请在 GitHub 浏览。预览版本先在隔离测试机验收。详见 [部署与 SSH 管理](docs/install-management.md)。
 
 ## 快速使用（本机，不改防火墙）
 
@@ -60,6 +60,6 @@ bash tools/preview.sh --demo
 
 `bash tools/package.sh` 生成 Linux 双架构离线安装包及 SHA256；解包后 `sudo bash install.sh` 一键部署核心，SSH `sudo geowardctl` 管理启动、停止、重启、升级、卸载、查看/重置安全入口。随机安全入口也可在已鉴权 Web 自定义。公开面板同已生效地域策略，不借 SSH 保险地址绕过；代理入站显式纳入城市限制，出站及已建立回包不受影响。完整说明：[部署与 SSH 管理](docs/install-management.md)。
 
-## 标准业务系统接入（0.1.6-dev）
+## 标准业务系统接入（0.1.7-dev）
 
 每台界卫实例独立随机 API Key、SSH 菜单重置、仅本机 Unix Socket 只读通信；与 Web 管理面板完全独立。详见 [接入手册](docs/integration-api.md) 与 [OpenAPI](docs/openapi.json)。

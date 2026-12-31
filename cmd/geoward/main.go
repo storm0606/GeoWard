@@ -35,7 +35,7 @@ import (
 	"geoward/internal/weblog"
 )
 
-const version = "0.1.6-dev"
+const version = "0.1.7-dev"
 const stateDir = "/var/lib/geoward"
 
 func main() {

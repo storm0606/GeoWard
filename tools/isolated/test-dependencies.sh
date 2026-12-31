@@ -58,7 +58,7 @@ if GW_APT_FAILURE=1 PATH="/tmp/gw-dep-fixture:$PATH" gw_install_apt_dependencies
 [[ "$before" = "$(find /etc/apt -type f -print0 | sort -z | xargs -0 sha256sum | sha256sum)" ]]
 [[ -z $(find /var/tmp -maxdepth 1 -name 'geoward-apt.*') ]]
 # 在完整发行包入口用旧系统标识复现：在密码/apt/服务创建前拒绝。
-archive=/packages/geoward-0.1.6-dev-linux-amd64.tar.gz
+archive=/packages/geoward-0.1.7-dev-linux-amd64.tar.gz
 tar xzf "$archive" -C /tmp/gw-dep-pkg
 mv /etc/os-release /etc/os-release.geoward-test-original
 trap 'mv -f /etc/os-release.geoward-test-original /etc/os-release' EXIT

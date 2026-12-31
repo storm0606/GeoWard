@@ -26,7 +26,7 @@ for arch in amd64 arm64; do
  CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$stage/bin/geoward" ./cmd/geoward
  (cd enhanced; CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "$stage/bin/geoward-waf" .)
  cp deploy/bin/geowardctl "$stage/bin/geowardctl"
- cp deploy/bin/admin-prompt.sh "$stage/bin/admin-prompt.sh"
+ cp deploy/bin/admin-prompt.sh deploy/bin/dependencies.sh "$stage/bin/"
  cp deploy/install.sh "$stage/install.sh"
  cp deploy/systemd/geoward-* "$stage/systemd/"
  cp docs/*.md docs/openapi.json "$stage/docs/"

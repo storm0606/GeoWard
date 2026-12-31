@@ -16,18 +16,28 @@ done
 [[ "$(uname -s)" = Linux ]] || { echo "仅 Linux 安装包"; exit 1; }
 case "$(uname -m)" in x86_64) arch=amd64;; aarch64|arm64) arch=arm64;; *) echo "不支持该架构"; exit 1;; esac
 test "$(cat ARCHITECTURE)" = "$arch" || { echo "安装包架构不匹配"; exit 1; }
-sha256sum -c SHA256SUMS
+sha256sum -c --quiet SHA256SUMS
+echo "包内文件完整性校验通过"
 version=$(cat VERSION); [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.-]+)?$ ]] || { echo "无效版本"; exit 1; }
 test "$(./bin/geoward version)" = "$version"
 if $verify_only; then echo "包校验通过: $version $arch（未修改系统）"; exit 0; fi
 [[ $(id -u) -eq 0 ]] || { echo "使用 sudo bash install.sh"; exit 1; }
-[[ -d /run/systemd/system ]] || { echo "需要 Linux systemd；未安装"; exit 1; }
+[[ -d /run/systemd/system ]] && command -v systemctl >/dev/null || { echo "需要 Linux systemd；未安装"; exit 1; }
  command -v flock >/dev/null || { echo "需要系统 flock 工具"; exit 1; }
  exec 9>/run/lock/geoward-install.lock
  flock -n 9 || { echo "另一个界卫安装/升级正在执行"; exit 1; }
 for owned in /opt/geoward /etc/geoward /etc/geoward-ui /etc/geoward-web /etc/geoward-api /var/lib/geoward /var/lib/geoward-ui /var/lib/geoward-access /var/lib/geoward-log /var/lib/geoward-stats /var/lib/geoward-waf; do
  test ! -L "$owned" || { echo "拒绝使用符号链接目录: $owned"; exit 1; }
 done
+# 先识别系统及现有组件；旧系统在请求管理员密码或运行 apt 前直接拒绝。
+source "$bundle/bin/dependencies.sh"
+gw_read_os
+missing=(); [[ -x /usr/sbin/nft ]] || missing+=(nftables)
+gw_sqlite_compatible || missing+=(sqlite3)
+if (( ${#missing[@]} )) && ! $with_deps; then
+ printf '组件缺失或功能不兼容：%s；确认后加 --install-deps，或手动安装兼容版本。\n' "${missing[*]}" >&2
+ exit 1
+fi
 # 首次安装或旧版本迁移必须先在 SSH 终端自定义凭据。已有凭据仅验证，不重置。
 # shellcheck source=bin/admin-prompt.sh
 source "$bundle/bin/admin-prompt.sh"
@@ -40,17 +50,16 @@ else
  prompt_admin_credentials both || { echo "未设置凭据，安装终止；不会生成默认账号或密码"; exit 1; }
  new_admin=true
 fi
-missing=(); command -v nft >/dev/null || missing+=(nftables); command -v sqlite3 >/dev/null || missing+=(sqlite3)
 if (( ${#missing[@]} )); then
- if ! $with_deps; then echo "缺少: ${missing[*]}；确认后加 --install-deps"; exit 1; fi
- command -v apt-get >/dev/null || { echo "非 apt 系统，先安装必要包"; exit 1; }
- apt-get update; DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${missing[@]}"
+ gw_install_apt_dependencies "$arch" "${missing[@]}"
 fi
 test -x /usr/sbin/nft || { echo "需要发行版提供的 /usr/sbin/nft"; exit 1; }
-# 只读接入依赖 SQLite 已有的 JSON 与持久 WAL 支持；旧 CLI 明确停止安装，不静默丢失采集。
-sqlite_help=$(sqlite3 -batch -bail -init /dev/null :memory: '.filectrl --help' 2>&1 || true)
-[[ "$sqlite_help" == *persist_wal* ]] && [[ "$(sqlite3 -batch -bail -init /dev/null :memory: "SELECT json_valid(json_object('check',1));")" = 1 ]] || { echo "系统 SQLite CLI 缺少 JSON 或 persist_wal 支持，请先更新发行版 SQLite 软件包"; exit 1; }
-unset sqlite_help
+if ! gw_sqlite_compatible; then
+ actual_sqlite=$(sqlite3 -version 2>/dev/null || true)
+ printf 'SQLite CLI 不兼容（%s）：缺少 JSON 输出或 persist_wal。请升级到受支持发行版；未创建界卫账号或服务。\n' "$actual_sqlite" >&2
+ exit 1
+fi
+
 
 
 marker=/etc/geoward/installed

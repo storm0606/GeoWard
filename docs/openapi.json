@@ -289,7 +289,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "minimum": 1,
+              "minimum": 0,
               "maximum": 65535
             }
           },
@@ -301,7 +301,10 @@
               "type": "string",
               "enum": [
                 "TCP",
-                "UDP"
+                "UDP",
+                "ICMP",
+                "ICMPV6",
+                "OTHER"
               ]
             }
           },
@@ -716,6 +719,9 @@
               "type": "string"
             }
           },
+          "host_wide": {
+            "type": "boolean"
+          },
           "interfaces": {
             "type": "array",
             "items": {
@@ -868,7 +874,10 @@
             "type": "string",
             "enum": [
               "TCP",
-              "UDP"
+              "UDP",
+              "ICMP",
+              "ICMPV6",
+              "OTHER"
             ]
           },
           "port": {

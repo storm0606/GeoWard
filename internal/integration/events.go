@@ -112,7 +112,7 @@ func eventFilters(kind string, q url.Values) ([]string, error) {
 	}
 	if kind == "network" {
 		if q.Has("port") {
-			v, e := number(q, "port", 1, 65535, 0)
+			v, e := number(q, "port", 0, 65535, 0)
 			if e != nil {
 				return nil, e
 			}
@@ -120,8 +120,8 @@ func eventFilters(kind string, q url.Values) ([]string, error) {
 		}
 		if q.Has("protocol") {
 			v := strings.ToUpper(q.Get("protocol"))
-			if !oneOf(v, "TCP", "UDP") {
-				return nil, errors.New("protocol 必须为 TCP 或 UDP")
+			if !oneOf(v, "TCP", "UDP", "ICMP", "ICMPV6", "OTHER") {
+				return nil, errors.New("protocol 必须为 TCP、UDP、ICMP、ICMPV6 或 OTHER")
 			}
 			where = append(where, "proto="+lit(v))
 		}

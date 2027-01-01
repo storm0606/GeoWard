@@ -19,7 +19,8 @@ const MaxConfigBytes = 4 << 20
 var ifaceRE = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,15}$`)
 
 type Config struct {
-	Mode       string         `json:"mode"` // observe / allow / deny
+	Mode       string         `json:"mode"`                // observe / allow / deny
+	HostWide   bool           `json:"host_wide,omitempty"` // 整机本地及DNAT所有协议，保留回复与必要控制报文
 	Interfaces []string       `json:"interfaces"`
 	Regions    []netip.Prefix `json:"regions"`
 	Trusted    []netip.Prefix `json:"trusted"`
@@ -146,7 +147,10 @@ func (c Config) Validate() error {
 			}
 		}
 	}
-	if len(c.TCP)+len(c.UDP)+len(c.ProxyTCP)+len(c.ProxyUDP) == 0 {
+	if c.HostWide && (len(c.TCP)+len(c.UDP) != 0) {
+		return errors.New("整机模式无需另填普通 TCP/UDP 端口")
+	}
+	if !c.HostWide && len(c.TCP)+len(c.UDP)+len(c.ProxyTCP)+len(c.ProxyUDP) == 0 {
 		return errors.New("必须显式选择保护协议和端口")
 	}
 	if _, e := ports(c.TCP); e != nil {
@@ -230,43 +234,67 @@ func (c Config) Render() (string, error) {
 		}
 	}
 	b.WriteString(" counter geo_matches {}\n counter blocked_matches {}\n counter trusted_matches {}\n")
-	// 在 DNAT 前检查外部入站，保留连接跟踪回包及环回。不会绕过其他防火墙的拒绝规则。
-	b.WriteString(" chain ingress { type filter hook prerouting priority -150; policy accept;\n")
 	names := make([]string, 0, len(c.Interfaces))
 	for _, i := range c.Interfaces {
 		names = append(names, strconv.Quote(i))
 	}
-	b.WriteString("  iifname { " + strings.Join(names, ", ") + " } ct state established,related return\n")
-	// DHCP 客户端续租控制报文仍交由既有防火墙处理；避免地域白名单导致 WAN 续租失联。
-	fmt.Fprintf(&b, "  iifname { %s } ip protocol udp udp sport 67 udp dport 68 return\n", strings.Join(names, ", "))
-	fmt.Fprintf(&b, "  iifname { %s } ip6 saddr fe80::/10 udp sport 547 udp dport 546 return\n", strings.Join(names, ", "))
+	if c.HostWide {
+		// 主机整机保护在 DNAT 后识别本机和已发布端口，避免普通路由流量误拦；只保留连接回复。
+		b.WriteString(" chain ingress { type filter hook prerouting priority -90; policy accept;\n")
+		fmt.Fprintf(&b, "  iifname != { %s } return\n", strings.Join(names, ", "))
+		b.WriteString("  ct direction reply ct state established,related return\n")
+		b.WriteString("  ct state related icmp type { destination-unreachable,time-exceeded,parameter-problem } return\n")
+		b.WriteString("  ct state related icmpv6 type { destination-unreachable,packet-too-big,time-exceeded,parameter-problem } return\n")
+		b.WriteString("  ct status dnat goto host_inspect\n  fib daddr type local goto local_inspect\n }\n")
+		b.WriteString(" chain local_inspect {\n  ip protocol udp udp sport 67 udp dport 68 return\n  meta nfproto ipv6 udp sport 547 udp dport 546 return\n  ip6 hoplimit 255 icmpv6 type { nd-router-advert,nd-neighbor-solicit,nd-neighbor-advert } return\n  goto host_inspect\n }\n")
+		b.WriteString(" chain host_inspect {\n")
+		// 使用 DNAT 前原目标端口及实际入站端口判定代理跳跃端口，可信 SSH 地址不能绕过代理地理判定。
+		for _, p := range []struct {
+			name string
+			vals []string
+		}{{"tcp", c.ProxyTCP}, {"udp", c.ProxyUDP}} {
+			if list, _ := ports(p.vals); list != "" {
+				fmt.Fprintf(&b, "  meta l4proto %s ct original proto-dst %s goto region_check\n", p.name, list)
+				fmt.Fprintf(&b, "  %s dport %s goto region_check\n", p.name, list)
+			}
+		}
+		b.WriteString("  goto inspect\n }\n")
+	} else {
+		// 在 DNAT 前检查外部入站，保留连接跟踪回包及环回。不会绕过其他防火墙的拒绝规则。
+		b.WriteString(" chain ingress { type filter hook prerouting priority -150; policy accept;\n")
+		b.WriteString("  iifname { " + strings.Join(names, ", ") + " } ct state established,related return\n")
+		// DHCP 客户端续租控制报文仍交由既有防火墙处理；避免地域白名单导致 WAN 续租失联。
+		fmt.Fprintf(&b, "  iifname { %s } ip protocol udp udp sport 67 udp dport 68 return\n", strings.Join(names, ", "))
+		fmt.Fprintf(&b, "  iifname { %s } ip6 saddr fe80::/10 udp sport 547 udp dport 546 return\n", strings.Join(names, ", "))
 
-	// 明确代理入站优先进入地域判定，避免 SSH 保险地址绕过代理规则；连接回包已先行保留。
-	for _, p := range []struct {
-		name string
-		vals []string
-	}{{"tcp", c.ProxyTCP}, {"udp", c.ProxyUDP}} {
-		if list, _ := ports(p.vals); list != "" {
-			fmt.Fprintf(&b, "  iifname { %s } %s dport %s jump region_check\n", strings.Join(names, ", "), p.name, list)
-			fmt.Fprintf(&b, "  iifname { %s } %s dport %s return\n", strings.Join(names, ", "), p.name, list)
+		// 明确代理入站优先进入地域判定，避免 SSH 保险地址绕过代理规则；连接回包已先行保留。
+		for _, p := range []struct {
+			name string
+			vals []string
+		}{{"tcp", c.ProxyTCP}, {"udp", c.ProxyUDP}} {
+			if list, _ := ports(p.vals); list != "" {
+				fmt.Fprintf(&b, "  iifname { %s } %s dport %s jump region_check\n", strings.Join(names, ", "), p.name, list)
+				fmt.Fprintf(&b, "  iifname { %s } %s dport %s return\n", strings.Join(names, ", "), p.name, list)
+			}
 		}
-	}
 
-	for _, p := range []struct {
-		name string
-		vals []string
-	}{{"tcp", c.TCP}, {"udp", c.UDP}} {
-		list, _ := ports(p.vals)
-		if list == "" {
-			continue
+		for _, p := range []struct {
+			name string
+			vals []string
+		}{{"tcp", c.TCP}, {"udp", c.UDP}} {
+			list, _ := ports(p.vals)
+			if list == "" {
+				continue
+			}
+			match := "meta l4proto " + p.name
+			if list != "all" {
+				match = p.name + " dport " + list
+			}
+			fmt.Fprintf(&b, "  iifname { %s } %s jump inspect\n", strings.Join(names, ", "), match)
 		}
-		match := "meta l4proto " + p.name
-		if list != "all" {
-			match = p.name + " dport " + list
-		}
-		fmt.Fprintf(&b, "  iifname { %s } %s jump inspect\n", strings.Join(names, ", "), match)
+		b.WriteString(" }\n")
 	}
-	b.WriteString(" }\n chain inspect {\n")
+	b.WriteString(" chain inspect {\n")
 	for _, x := range []string{"ip", "ip6"} {
 		suffix := "4"
 		if x == "ip6" {

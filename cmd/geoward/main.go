@@ -22,11 +22,14 @@ import (
 
 	"geoward/internal/access"
 	"geoward/internal/admin"
+	"geoward/internal/control"
 	"geoward/internal/entry"
 	"geoward/internal/events"
 	"geoward/internal/firewall"
 	"geoward/internal/geo"
+	"geoward/internal/geosource"
 	"geoward/internal/integration"
+	"geoward/internal/panelconfig"
 	"geoward/internal/policy"
 	"geoward/internal/proxy"
 	"geoward/internal/store"
@@ -35,7 +38,7 @@ import (
 	"geoward/internal/weblog"
 )
 
-const version = "0.1.7-dev"
+const version = "0.1.12-dev"
 const stateDir = "/var/lib/geoward"
 
 func main() {
@@ -104,9 +107,36 @@ func emit(x any) error {
 	enc.SetIndent("", "  ")
 	return enc.Encode(x)
 }
+
+// 公网快捷入口使用原有已确认地域、TLS 校验与回滚事务；默认 8787，不允许回落到明文本地模式。
+func parsePanelFlags(f *flag.FlagSet, args []string, public bool) (panelconfig.Request, error) {
+	var q panelconfig.Request
+	mode := "local"
+	if public {
+		mode = "manual"
+	}
+	f.StringVar(&q.Mode, "mode", mode, "local / manual / auto")
+	f.StringVar(&q.Host, "host", "", "公网域名")
+	f.IntVar(&q.Port, "port", 8787, "面板端口")
+	f.StringVar(&q.CertPath, "cert-path", "", "手动证书路径")
+	f.StringVar(&q.KeyPath, "key-path", "", "手动私钥路径")
+	f.StringVar(&q.Email, "email", "", "ACME 邮箱")
+	f.StringVar(&q.Webroot, "webroot", "", "固定专用 challenge 路径")
+	f.BoolVar(&q.AcceptTerms, "accept-terms", false, "接受 ACME 服务条款")
+	if e := f.Parse(args); e != nil {
+		return q, e
+	}
+	if f.NArg() != 0 {
+		return q, errors.New("不接受额外位置参数")
+	}
+	if public && q.Mode != "manual" && q.Mode != "auto" {
+		return q, errors.New("公网面板仅支持 HTTPS 手动证书或自动签发；恢复回环请使用 panel configure --mode local")
+	}
+	return q, nil
+}
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("用法: geoward version | import | render | check | apply | disable | confirm | rollback | expire | restore | suspend | resume | status | entry | admin | api-key | api-serve | stats | collect | snapshot | web-collect | web-snapshot | serve")
+		return errors.New("用法: geoward version | import | render | check | apply | disable | confirm | rollback | expire | restore | suspend | resume | status | entry | admin | api-key | api-serve | geo-source | control-serve | ssh-peers-helper | panel | stats | collect | snapshot | web-collect | web-snapshot | serve")
 	}
 	command := args[0]
 	f := flag.NewFlagSet(command, flag.ContinueOnError)
@@ -116,6 +146,8 @@ func run(ctx context.Context, args []string) error {
 	case "version":
 		fmt.Println(version)
 		return nil
+	case "geo-source":
+		return geosource.RunCLI(ctx, args[1:], os.Stdout)
 	case "import":
 		path := f.String("source", "", "本地数据文件 (支持 .gz)")
 		format := f.String("format", "dbip", "数据格式 dbip / ip2region")
@@ -178,15 +210,8 @@ func run(ctx context.Context, args []string) error {
 			return e
 		}
 
-		if len(c.ProxyTCP)+len(c.ProxyUDP) == 0 {
-			for _, unit := range []string{"sing-box.service", "xray.service"} {
-				cc, cancel := context.WithTimeout(ctx, 3*time.Second)
-				e := exec.CommandContext(cc, "/usr/bin/systemctl", "is-active", "--quiet", unit).Run()
-				cancel()
-				if e == nil {
-					return errors.New("发现代理服务运行，请使用 proxy-scan 并显式声明入站端口与 UDP 跳跃范围后再应用")
-				}
-			}
+		if len(c.ProxyTCP)+len(c.ProxyUDP) == 0 && control.ProxyRunning(ctx) {
+			return errors.New("发现代理服务运行，请使用 proxy-scan 或核对真实代理配置，显式声明入站端口与 UDP 跳跃范围后再应用（不包括动态出站端口）")
 		}
 		p, e := m.ApplyAccess(ctx, rules, access.FromPolicy(c), *ttl)
 		if e != nil {
@@ -494,6 +519,97 @@ func run(ctx context.Context, args []string) error {
 			fmt.Println(key)
 		}
 		return nil
+	case "ssh-peers-helper":
+		if e := root(); e != nil {
+			return e
+		}
+		if len(args) != 1 {
+			return errors.New("SSH 检查不接受任意参数")
+		}
+		return control.WriteSSHPeers(ctx, os.Stdout)
+	case "control-serve":
+		if e := root(); e != nil {
+			return e
+		}
+		if len(args) != 1 {
+			return errors.New("control-serve 仅接受 systemd 私有套接字")
+		}
+		panel := panelconfig.New()
+		ext := control.ModuleExtensions()
+		ext["panel-status"] = func(ctx context.Context, p json.RawMessage) (any, error) {
+			var q struct{}
+			if e := control.DecodeParams(p, &q); e != nil {
+				return nil, e
+			}
+			return panel.Status()
+		}
+		ext["panel-configure"] = func(ctx context.Context, p json.RawMessage) (any, error) {
+			var q panelconfig.Request
+			if e := control.DecodeParams(p, &q); e != nil {
+				return nil, e
+			}
+			return panel.Configure(ctx, q)
+		}
+		ext["panel-renew"] = func(ctx context.Context, p json.RawMessage) (any, error) {
+			var q struct{}
+			if e := control.DecodeParams(p, &q); e != nil {
+				return nil, e
+			}
+			return panel.Renew(ctx)
+		}
+		return control.Serve(ctx, control.Options{Manager: m, Extensions: ext})
+	case "panel":
+		if e := root(); e != nil {
+			return e
+		}
+		if len(args) < 2 {
+			return errors.New("用法: geoward panel status|configure|public|renew")
+		}
+		panel := panelconfig.New()
+		switch args[1] {
+		case "status":
+			if len(args) != 2 {
+				return errors.New("status 不接受参数")
+			}
+			s, e := panel.Status()
+			if e != nil {
+				return e
+			}
+			return emit(s)
+		case "renew":
+			if len(args) != 2 {
+				return errors.New("renew 不接受参数")
+			}
+			s, e := panel.Renew(ctx)
+			if e != nil {
+				return e
+			}
+			return emit(s)
+		case "configure", "public":
+			var q panelconfig.Request
+			if args[1] == "configure" && len(args) == 2 {
+				b, e := io.ReadAll(io.LimitReader(os.Stdin, 32769))
+				if e != nil {
+					return e
+				}
+				if e = control.DecodeParams(b, &q); e != nil {
+					return e
+				}
+			} else {
+				var e error
+				q, e = parsePanelFlags(f, args[2:], args[1] == "public")
+				if e != nil {
+					return e
+				}
+			}
+			s, e := panel.Configure(ctx, q)
+			if e != nil {
+				return e
+			}
+			return emit(s)
+		default:
+			return errors.New("未知面板操作")
+		}
 	case "api-serve":
 		socket := f.String("socket", "", "本机私有 Unix Socket（开发测试）")
 		activated := f.Bool("systemd-socket", false, "接收 systemd Unix Socket")
@@ -505,13 +621,14 @@ func run(ctx context.Context, args []string) error {
 		source := f.String("geo-source", "", "可信本地未压缩地域源")
 		source6 := f.String("geo-source6", "", "可选第二份地域源")
 		format := f.String("geo-format", "ip2region", "地域源格式")
+		geoDir := f.String("geo-dir", "", "受管理的地域数据源目录")
 		if e := f.Parse(args[1:]); e != nil {
 			return e
 		}
 		if os.Geteuid() == 0 {
 			return errors.New("只读接入 API 禁止以 root 运行")
 		}
-		return integration.Serve(ctx, integration.Options{Socket: *socket, Systemd: *activated, KeyFile: *key, StatsDir: *stats, NetworkDB: *network, WebDB: *webdb, AccessFile: *policy, GeoSource: *source, GeoSource6: *source6, GeoFormat: *format, Version: version})
+		return integration.Serve(ctx, integration.Options{Socket: *socket, Systemd: *activated, KeyFile: *key, StatsDir: *stats, NetworkDB: *network, WebDB: *webdb, AccessFile: *policy, GeoSource: *source, GeoSource6: *source6, GeoFormat: *format, GeoDir: *geoDir, Version: version})
 
 	case "serve":
 		addr := f.String("listen", "127.0.0.1:8787", "仅回环监听")
@@ -521,6 +638,8 @@ func run(ctx context.Context, args []string) error {
 		geoSource := f.String("geo-source", "", "可选本地地域数据源")
 		geoSource6 := f.String("geo-source6", "", "可选第二份 IPv6 数据源")
 		geoFormat := f.String("geo-format", "ip2region", "地域源格式")
+		geoDir := f.String("geo-dir", "", "受管理的地域数据源目录")
+		controlSocket := f.String("control-socket", "", "Linux 专用管理 Socket")
 		entryFile := f.String("entry-file", "", "安全入口私有文件")
 		publicHost := f.String("public-host", "", "公网域名或 IP；不设置仅本地")
 		accessFile := f.String("access-file", "/var/lib/geoward-access/access.json", "root 发布的地域门禁快照")
@@ -533,7 +652,7 @@ func run(ctx context.Context, args []string) error {
 		if os.Geteuid() == 0 {
 			return errors.New("Web 服务禁止以 root 运行")
 		}
-		return web.Serve(ctx, web.ServeOptions{Addr: *addr, Draft: *draft, AdminFile: *adminFile, StatsDir: *stats, GeoSource: *geoSource, GeoSource6: *geoSource6, GeoFormat: *geoFormat, EntryFile: *entryFile, PublicHost: *publicHost, AccessFile: *accessFile, TLSCert: *tlsCert, TLSKey: *tlsKey, TrustedProxy: *proxy})
+		return web.Serve(ctx, web.ServeOptions{Addr: *addr, Draft: *draft, AdminFile: *adminFile, StatsDir: *stats, GeoSource: *geoSource, GeoSource6: *geoSource6, GeoFormat: *geoFormat, GeoDir: *geoDir, ControlSocket: *controlSocket, EntryFile: *entryFile, PublicHost: *publicHost, AccessFile: *accessFile, TLSCert: *tlsCert, TLSKey: *tlsKey, TrustedProxy: *proxy})
 	default:
 		return fmt.Errorf("未知命令 %q", command)
 	}

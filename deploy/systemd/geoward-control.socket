@@ -1,0 +1,13 @@
+[Unit]
+Description=GeoWard 本机专用管理控制套接字
+ConditionPathExists=!/var/lib/geoward/suspended
+[Socket]
+ListenStream=/run/geoward-control/control.sock
+SocketUser=root
+SocketGroup=geoward-ui
+SocketMode=0660
+DirectoryMode=0755
+Backlog=16
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

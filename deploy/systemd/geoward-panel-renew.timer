@@ -1,0 +1,9 @@
+[Unit]
+Description=GeoWard 每日检查面板证书续期
+ConditionPathExists=!/var/lib/geoward/suspended
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=20m
+Persistent=true
+[Install]
+WantedBy=timers.target

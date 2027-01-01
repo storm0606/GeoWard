@@ -262,3 +262,35 @@ func TestNFTOutputBound(t *testing.T) {
 		t.Fatal("nft 输出上限未生效")
 	}
 }
+
+// 首装 restore 和独立 expire.timer 可能同时启动。正常竞争不能标成服务故障，
+// 但人工回滚仍须拒绝并保证锁释放后，两秒前已过期的规则会在后续检查中撤销。
+func TestExpirationTimerRetriesLockContention(t *testing.T) {
+	m, f, now := newFake(t)
+	ctx := context.Background()
+	p, e := m.Apply(ctx, r1, time.Minute)
+	if e != nil || p.Token == "" {
+		t.Fatal(e)
+	}
+	*now = now.Add(time.Minute + 2*time.Second)
+	unlock, e := m.lock()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = m.Rollback(ctx, true); e != nil {
+		unlock()
+		t.Fatalf("正常 timer 竞争不应失败: %v", e)
+	}
+	if f.table != r1 {
+		unlock()
+		t.Fatal("定时器没有持锁却改了规则")
+	}
+	if e = m.Rollback(ctx, false); !errors.Is(e, ErrBusy) {
+		unlock()
+		t.Fatalf("手工回滚必须报告冲突: %v", e)
+	}
+	unlock()
+	if e = m.Rollback(ctx, true); e != nil || f.table != "" {
+		t.Fatalf("下一轮独立回滚未撤销已过期规则: %v", e)
+	}
+}

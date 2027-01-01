@@ -1,0 +1,5 @@
+# 独立开发测试镜像，不是界卫生产依赖。仅用于验证真实 nft/iptables/UFW/SSH。
+FROM geoward-install-test:local
+RUN apt-get update -o Acquire::Retries=1 && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends iproute2 iptables ufw openssh-server openssh-client systemd && \
+    rm -rf /var/lib/apt/lists/*

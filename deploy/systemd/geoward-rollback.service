@@ -1,5 +1,7 @@
 [Unit]
 Description=GeoWard 撤销过期未确认规则
+# 启动时先让恢复服务完成；仅排序，不依赖它成功，独立回滚仍可处理失败。
+After=geoward-restore.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/geoward expire

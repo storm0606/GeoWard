@@ -151,6 +151,35 @@ func decodedSegment(s string) string {
 	}
 	return strings.ToLower(s)
 }
+
+// opaquePathID 识别安全入口、令牌和常见长随机标识；误隐藏部分长 ID 比持久化凭据安全。
+func opaquePathID(s string) bool {
+	if strings.HasPrefix(s, "eyj") && strings.Count(s, ".") >= 2 {
+		return true
+	}
+	if len(s) < 20 {
+		return false
+	}
+	var letter, digit bool
+	hexOnly := len(s) >= 32
+	for _, c := range s {
+		switch {
+		case c >= 'a' && c <= 'z':
+			letter = true
+			if c > 'f' {
+				hexOnly = false
+			}
+		case c >= '0' && c <= '9':
+			digit = true
+		case c == '-' || c == '_':
+			hexOnly = false
+		default:
+			return false
+		}
+	}
+	return hexOnly || (letter && digit)
+}
+
 func safePath(s string) string {
 	// 不保存 query、fragment、疑似凭证路径片段，且长度有界。
 	s = strings.SplitN(strings.SplitN(s, "?", 2)[0], "#", 2)[0]
@@ -161,7 +190,7 @@ func safePath(s string) string {
 	original := append([]string(nil), a...)
 	for i, v := range a {
 		d := decodedSegment(v)
-		if len(v) > 80 || strings.ContainsAny(d, "?&=#@") || strings.Contains(d, "token") || strings.Contains(d, "password") || strings.Contains(d, "secret") {
+		if len(v) > 80 || opaquePathID(d) || strings.ContainsAny(d, "?&=#@/\\") || strings.Contains(d, "%") || strings.Contains(d, "token") || strings.Contains(d, "password") || strings.Contains(d, "secret") {
 			a[i] = "[redacted]"
 		}
 		if i > 0 {
@@ -211,6 +240,9 @@ func setup(o Options) (http.Handler, func(), error) {
 	}
 	if o.BodyLimit < 65536 || o.BodyLimit > 16<<20 || o.Concurrency < 1 || o.Concurrency > 32 || o.Upstream == nil || o.Log == nil {
 		return nil, nil, errors.New("无效资源限制或源站")
+	}
+	if o.BodyLimit*int64(o.Concurrency) > 16<<20 {
+		return nil, nil, errors.New("请求体上限 × 并发限制不得超过 16 MiB")
 	}
 	var txs sync.Map
 	conf, err := fs.ReadFile(corazaconf.FS, "@coraza.conf-recommended")
@@ -406,6 +438,27 @@ func (w logFileWriter) Write(b []byte) (int, error) {
 	return f.Write(b)
 }
 
+// 连接限制覆盖读请求头和 TLS 握手阶段，不能只在 handler 开始后才限流。
+func limitConnections(max int) func(net.Conn, http.ConnState) {
+	var mu sync.Mutex
+	open := make(map[net.Conn]struct{}, max)
+	return func(c net.Conn, state http.ConnState) {
+		mu.Lock()
+		switch state {
+		case http.StateNew:
+			if len(open) >= max {
+				mu.Unlock()
+				_ = c.Close()
+				return
+			}
+			open[c] = struct{}{}
+		case http.StateClosed, http.StateHijacked:
+			delete(open, c)
+		}
+		mu.Unlock()
+	}
+}
+
 func run() error {
 	mode := flag.String("mode", "observe", "observe 或 block")
 	listen := flag.String("listen", "127.0.0.1:8790", "本机回环入口")
@@ -446,7 +499,7 @@ func run() error {
 		fmt.Fprintln(os.Stderr, "Coraza", corazaconf.Version, "CRS", crs.Version, "配置检查通过")
 		return nil
 	}
-	srv := &http.Server{Addr: *listen, Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32 << 10, ErrorLog: log.New(io.Discard, "", 0)}
+	srv := &http.Server{Addr: *listen, Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32 << 10, ConnState: limitConnections(64), ErrorLog: log.New(io.Discard, "", 0)}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	shutdown := make(chan error, 1)

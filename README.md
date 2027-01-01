@@ -1,6 +1,6 @@
 # 界卫（GeoWard）
 
-为低内存 Linux 服务器设计的独立地域防火墙。核心遵循 geoip-shell 的内核过滤/短时任务设计，借鉴 nftgeo 的规则预检和撤销机制。当前 0.1.7-dev 为开源开发预览，尚未经真实生产服务器长期验收。
+为低内存 Linux 服务器设计的独立地域防火墙。核心遵循 geoip-shell 的内核过滤/短时任务设计，借鉴 nftgeo 的规则预检和撤销机制。当前 0.1.12-dev 为开源开发预览，尚未经真实生产服务器长期验收。
 
 ## 已实现
 
@@ -8,7 +8,7 @@
 - nftables 独立表，保护指定公网接口和 TCP/UDP 端口，观察、白名单、黑名单、可信管理 IP、指定 IP 黑名单。
 - 前置过滤（连接追踪后、DNAT 前），保留 established/related；不覆盖 Docker、sing-box、UFW 的现存规则。
 - 真实规则预检、原子替换、限时确认、停用、回滚和恢复最近确认的规则。
-- 非特权回环 Web：地域选择、生成网段、校验、编辑及保存草稿、读取统计快照。
+- 非 root 管理面板：实际网卡选择、地域源在线获取/手动导入、IP 归属地、策略预检/应用/确认/回滚、日志及可选 WAF 配置。经独立受限 Unix Socket 管理代理执行授权操作。
 - SQLite 增量采样统计，日志游标事务、限批去重、24h/7d/30d 聚合，不受 20,000 明细上限限制；统计缓存。
 - Linux amd64 / arm64 静态构建，无第三方 Go 生产依赖。Web 不需要数据库进程。
 
@@ -60,6 +60,26 @@ bash tools/preview.sh --demo
 
 `bash tools/package.sh` 生成 Linux 双架构离线安装包及 SHA256；解包后 `sudo bash install.sh` 一键部署核心，SSH `sudo geowardctl` 管理启动、停止、重启、升级、卸载、查看/重置安全入口。随机安全入口也可在已鉴权 Web 自定义。公开面板同已生效地域策略，不借 SSH 保险地址绕过；代理入站显式纳入城市限制，出站及已建立回包不受影响。完整说明：[部署与 SSH 管理](docs/install-management.md)。
 
-## 标准业务系统接入（0.1.7-dev）
+## 标准业务系统接入
 
 每台界卫实例独立随机 API Key、SSH 菜单重置、仅本机 Unix Socket 只读通信；与 Web 管理面板完全独立。详见 [接入手册](docs/integration-api.md) 与 [OpenAPI](docs/openapi.json)。
+
+## Web 运行管理与 HTTPS
+
+首次安装默认仅本机访问。登录后可一键获取官方 ip2region IPv4/IPv6 数据，查询归属地并选择真实服务器网卡。实际规则需校验、限时应用和独立 SSH 连接确认，超时自动回滚。后台允许配置、启停轻量日志及可选增强 WAF，但不会改变其他代理路由或放宽日志读取权限。
+
+系统设置和 SSH 管理菜单均支持手动 HTTPS 证书路径、Certbot 自动签发/续期和恢复回环模式。默认不安装 Certbot；使用自动模式前可通过 `sudo geowardctl install-certbot --yes` 安装发行版官方可选包。公网面板必须有已确认的实际地域防护；HTTP-01 验证还要求公共 TCP 80 可达。见 [部署与 SSH 管理](docs/install-management.md)。
+
+
+### 公网 HTTPS 8787 快捷启用
+
+先通过本机面板或 SSH 确认地域策略，然后用已有效的域名证书和私钥路径开启公网 HTTPS（默认 8787）：
+
+```sh
+sudo geowardctl panel-public --host panel.example.com \
+  --cert-path /path/to/fullchain.pem --key-path /path/to/privkey.pem
+sudo geowardctl panel-status
+sudo geowardctl entry
+```
+
+访问 `https://panel.example.com:8787/<安全入口>/`。也可通过 SSH 菜单 15 配置证书；自动模式需另行满足 ACME 条件。首次安装仍仅回环，未确认地域策略、无有效证书或暂停时拒绝公开访问。不自动更改云安全组、UFW 或其他防火墙；需管理员自行开放 TCP 8787。忘记入口或无法访问时从 SSH 恢复 `sudo geowardctl panel-configure --mode local --port 8787`。不开放公网明文 HTTP。

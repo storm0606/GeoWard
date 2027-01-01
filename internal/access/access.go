@@ -19,6 +19,7 @@ const ClosedMode = "closed"
 
 type State struct {
 	Mode       string         `json:"mode"`
+	HostWide   bool           `json:"host_wide,omitempty"`
 	Regions    []netip.Prefix `json:"regions,omitempty"`
 	Blocked    []netip.Prefix `json:"blocked,omitempty"`
 	Interfaces []string       `json:"interfaces,omitempty"`
@@ -30,7 +31,7 @@ type State struct {
 
 func FromPolicy(c policy.Config) State {
 	// 可信管理 IP 可确保 SSH 应急，但不能绕开面板地域限制。
-	return State{Mode: c.Mode, Regions: c.Regions, Blocked: c.Blocked, Interfaces: c.Interfaces, TCP: c.TCP, UDP: c.UDP, ProxyTCP: c.ProxyTCP, ProxyUDP: c.ProxyUDP}
+	return State{Mode: c.Mode, HostWide: c.HostWide, Regions: c.Regions, Blocked: c.Blocked, Interfaces: c.Interfaces, TCP: c.TCP, UDP: c.UDP, ProxyTCP: c.ProxyTCP, ProxyUDP: c.ProxyUDP}
 }
 func (s State) Validate() error {
 	if s.Mode != "allow" && s.Mode != "deny" && s.Mode != "observe" && s.Mode != ClosedMode {

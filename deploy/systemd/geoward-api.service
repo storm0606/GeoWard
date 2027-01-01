@@ -6,9 +6,9 @@ After=geoward-api.socket
 [Service]
 User=geoward-api
 Group=geoward-api
-SupplementaryGroups=geoward-api-data geoward-stats geoward-access
+SupplementaryGroups=geoward-api-data geoward-stats geoward-access geoward-geo
 EnvironmentFile=/etc/geoward/panel.env
-ExecStart=/usr/local/bin/geoward api-serve --systemd-socket --key-file=/etc/geoward-api/key.sha256 --stats-dir=/var/lib/geoward-stats --network-db=/var/lib/geoward-log/events.db --web-db=/var/lib/geoward-log/web.db --access-file=/var/lib/geoward-access/access.json --geo-source=${GEO_SOURCE} --geo-source6=${GEO_SOURCE6} --geo-format=${GEO_FORMAT}
+ExecStart=/usr/local/bin/geoward api-serve --systemd-socket --key-file=/etc/geoward-api/key.sha256 --stats-dir=/var/lib/geoward-stats --network-db=/var/lib/geoward-log/events.db --web-db=/var/lib/geoward-log/web.db --access-file=/var/lib/geoward-access/access.json --geo-source=${GEO_SOURCE} --geo-source6=${GEO_SOURCE6} --geo-format=${GEO_FORMAT} --geo-dir=/var/lib/geoward-geo
 UMask=0077
 NoNewPrivileges=yes
 CapabilityBoundingSet=
@@ -21,7 +21,7 @@ ProtectKernelModules=yes
 ProtectControlGroups=yes
 PrivateDevices=yes
 PrivateTmp=yes
-ReadOnlyPaths=/etc/geoward-api /var/lib/geoward-access /var/lib/geoward-log /var/lib/geoward-stats
+ReadOnlyPaths=/etc/geoward-api /var/lib/geoward-access /var/lib/geoward-log /var/lib/geoward-stats /var/lib/geoward-geo
 InaccessiblePaths=-/etc/geoward-ui -/var/lib/geoward -/var/lib/geoward-ui -/var/lib/geoward-waf
 MemoryMax=50M
 TasksMax=32

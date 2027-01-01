@@ -18,6 +18,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"geoward/internal/stream"
 )
 
 type DB struct{ Path string }
@@ -53,6 +55,10 @@ CREATE TABLE IF NOT EXISTS web_quality(minute INTEGER NOT NULL,source TEXT NOT N
 `
 
 func (d DB) query(ctx context.Context, sql string, j bool) ([]byte, error) {
+	return d.queryReader(ctx, strings.NewReader(sql), j)
+}
+
+func (d DB) queryReader(ctx context.Context, sql io.Reader, j bool) ([]byte, error) {
 	if d.Path == "" {
 		return nil, errors.New("缺少 Web 日志数据库路径")
 	}
@@ -68,7 +74,7 @@ func (d DB) query(ctx context.Context, sql string, j bool) ([]byte, error) {
 	}
 	args = append(args, p)
 	cmd := exec.CommandContext(ctx, "sqlite3", args...)
-	cmd.Stdin = strings.NewReader(".timeout 5000\n.output /dev/null\n.filectrl persist_wal 1\nPRAGMA journal_size_limit=8388608;\n.output stdout\n" + sql + "\n")
+	cmd.Stdin = io.MultiReader(strings.NewReader(".timeout 5000\n.output /dev/null\n.filectrl persist_wal 1\nPRAGMA journal_size_limit=8388608;\n.output stdout\n"), sql, strings.NewReader("\n"))
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	b, e := cmd.Output()
@@ -313,7 +319,7 @@ func (d DB) Collect(ctx context.Context, source, path, format string, fromStart,
 }
 func validCursor(c Cursor) bool { return c.Offset >= 0 && len(c.Device) <= 40 && len(c.Inode) <= 40 }
 
-func writeCursor(sql *strings.Builder, table, source string, cursor Cursor) {
+func writeCursor(sql io.Writer, table, source string, cursor Cursor) {
 	discard := 0
 	if cursor.Discard {
 		discard = 1
@@ -336,7 +342,20 @@ func (d DB) Write(ctx context.Context, source string, b Batch, now time.Time) er
 	}
 	type counts struct{ N, Blocked int64 }
 	ips := map[ik]counts{}
-	var sql strings.Builder
+	// 单批合法增强日志可能生成十余 MiB SQL。禁止在 50 MiB 的采集进程中
+	// 使用 Builder 累积多份巨型字符串。临时文件 0600、创建后立即 unlink，
+	// 按固定缓冲区构建并分段释放缓存，全部校验完成后才启动 SQLite 事务。
+	spool, err := os.CreateTemp("", ".geoward-web-sql-")
+	if err != nil {
+		return err
+	}
+	defer spool.Close()
+	defer os.Remove(spool.Name())
+	if err = os.Remove(spool.Name()); err != nil {
+		return err
+	}
+	output := stream.NewWriter(spool)
+	sql := bufio.NewWriterSize(output, 64<<10)
 	sql.WriteString("BEGIN IMMEDIATE;\n")
 	for _, ev := range b.Records {
 		if ev.At.IsZero() || ev.IP == "" || !oneOf(ev.Mode, "light", "enhanced") || !oneOf(ev.Outcome, "passed", "observed", "blocked", "upstream_error", "rejected") {
@@ -364,29 +383,40 @@ func (d DB) Write(ctx context.Context, source string, b Batch, now time.Time) er
 		if e != nil {
 			return e
 		}
-		fmt.Fprintf(&sql, "INSERT INTO web_detail(ts,source,mode,outcome,ip,status,path,event) VALUES(%d,%s,%s,%s,%s,%d,%s,%s);\n", ts, lit(source), lit(ev.Mode), lit(ev.Outcome), lit(ev.IP), ev.Status, lit(ev.Path), lit(string(j)))
+		fmt.Fprintf(sql, "INSERT INTO web_detail(ts,source,mode,outcome,ip,status,path,event) VALUES(%d,%s,%s,%s,%s,%d,%s,%s);\n", ts, lit(source), lit(ev.Mode), lit(ev.Outcome), lit(ev.IP), ev.Status, lit(ev.Path), lit(string(j)))
 	}
 	for k, n := range totals {
-		fmt.Fprintf(&sql, "INSERT INTO web_total VALUES(%d,%s,%s,%s,%d) ON CONFLICT(minute,mode,outcome,category) DO UPDATE SET n=n+excluded.n;\n", k.Minute, lit(k.Mode), lit(k.Outcome), lit(k.Category), n)
+		fmt.Fprintf(sql, "INSERT INTO web_total VALUES(%d,%s,%s,%s,%d) ON CONFLICT(minute,mode,outcome,category) DO UPDATE SET n=n+excluded.n;\n", k.Minute, lit(k.Mode), lit(k.Outcome), lit(k.Category), n)
 	}
 	for k, v := range ips {
-		fmt.Fprintf(&sql, "INSERT INTO web_ip_hour VALUES(%d,%s,%s,%d,%d) ON CONFLICT(hour,mode,ip) DO UPDATE SET n=n+excluded.n,blocked=blocked+excluded.blocked;\n", k.Hour, lit(k.Mode), lit(k.IP), v.N, v.Blocked)
+		fmt.Fprintf(sql, "INSERT INTO web_ip_hour VALUES(%d,%s,%s,%d,%d) ON CONFLICT(hour,mode,ip) DO UPDATE SET n=n+excluded.n,blocked=blocked+excluded.blocked;\n", k.Hour, lit(k.Mode), lit(k.IP), v.N, v.Blocked)
 	}
-	writeCursor(&sql, "web_cursor", source, b.Next)
+	writeCursor(sql, "web_cursor", source, b.Next)
 	if b.previous == nil {
-		fmt.Fprintf(&sql, "DELETE FROM web_previous WHERE source=%s;\n", lit(source))
+		fmt.Fprintf(sql, "DELETE FROM web_previous WHERE source=%s;\n", lit(source))
 	} else {
-		writeCursor(&sql, "web_previous", source, *b.previous)
+		writeCursor(sql, "web_previous", source, *b.previous)
 	}
-	fmt.Fprintf(&sql, "INSERT INTO web_health VALUES(%s,%s) ON CONFLICT(source) DO UPDATE SET last_success=excluded.last_success;\n", lit(source), lit(now.UTC().Format(time.RFC3339)))
+	fmt.Fprintf(sql, "INSERT INTO web_health VALUES(%s,%s) ON CONFLICT(source) DO UPDATE SET last_success=excluded.last_success;\n", lit(source), lit(now.UTC().Format(time.RFC3339)))
 	if b.Invalid > 0 {
-		fmt.Fprintf(&sql, "INSERT INTO web_quality VALUES(%d,%s,%d) ON CONFLICT(minute,source) DO UPDATE SET invalid=invalid+excluded.invalid;\n", now.Unix()/60*60, lit(source), b.Invalid)
+		fmt.Fprintf(sql, "INSERT INTO web_quality VALUES(%d,%s,%d) ON CONFLICT(minute,source) DO UPDATE SET invalid=invalid+excluded.invalid;\n", now.Unix()/60*60, lit(source), b.Invalid)
 	}
 	cutoff := now.Add(-31*24*time.Hour).Unix() / 3600 * 3600
-	fmt.Fprintf(&sql, "DELETE FROM web_total WHERE minute<%d; DELETE FROM web_ip_hour WHERE hour<%d; DELETE FROM web_quality WHERE minute<%d; DELETE FROM web_detail WHERE ts<%d;\n", cutoff, cutoff, cutoff, cutoff)
+	fmt.Fprintf(sql, "DELETE FROM web_total WHERE minute<%d; DELETE FROM web_ip_hour WHERE hour<%d; DELETE FROM web_quality WHERE minute<%d; DELETE FROM web_detail WHERE ts<%d;\n", cutoff, cutoff, cutoff, cutoff)
 	sql.WriteString("DELETE FROM web_detail WHERE (ts,id)<(SELECT ts,id FROM web_detail ORDER BY ts DESC,id DESC LIMIT 1 OFFSET 19999); COMMIT;\n")
-	_, e := d.query(ctx, sql.String(), false)
-	return e
+	if err = sql.Flush(); err != nil {
+		return err
+	}
+	if err = output.Finish(); err != nil {
+		return err
+	}
+	if _, err = spool.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	input := stream.New(spool)
+	defer input.Finish()
+	_, err = d.queryReader(ctx, input, false)
+	return err
 }
 
 type Snapshot struct {

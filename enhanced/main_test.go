@@ -222,3 +222,85 @@ func TestAmbiguousInputDoesNotReachSource(t *testing.T) {
 		}
 	}
 }
+
+func TestOpaqueRouteCredentialsNotRetained(t *testing.T) {
+	for _, sample := range []struct{ path, secret string }{
+		{"/Acme9SafeEntry73TestQw81Z/api/session", "Acme9SafeEntry73TestQw81Z"},
+		{"/reset/opaque-sample-value", "opaque-sample-value"},
+		{"/api/eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.abc123.def456", "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9"},
+		{"/%2561uth%252fprivate-sample", "private-sample"},
+		{"/p?token=fixture-only", "fixture-only"},
+	} {
+		if got := safePath(sample.path); strings.Contains(got, sample.secret) {
+			t.Errorf("未脱敏路径 %q", got)
+		}
+	}
+	for _, path := range []string{"/.env", "/wp-login.php", "/phpmyadmin", "/tickets/history"} {
+		if got := safePath(path); got != path {
+			t.Errorf("正常结构被错误隐藏 %q", got)
+		}
+	}
+}
+
+// 完整请求仅送往 httptest 合成源站，不访问业务或公网。
+func TestRepresentativeAttackMatrix(t *testing.T) {
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(200) }))
+	defer up.Close()
+	u, _ := url.Parse(up.URL)
+	var logs bytes.Buffer
+	h, close, e := setup(Options{"block", u, 65536, 2, false, &logs})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer close()
+	for _, tc := range []struct{ name, value string }{
+		{"xss", "<script>alert(1)</script>"},
+		{"sql-boolean", "1' OR '1'='1"},
+		{"sql-union", "1 UNION SELECT fixture"},
+		{"path-traversal", "../../etc/passwd"},
+		{"command-injection", "hello; cat /etc/passwd"},
+		{"local-file-reference", "file:///etc/passwd"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := calls.Load()
+			logs.Reset()
+			r := httptest.NewRequest("GET", "http://example.test/search?q="+url.QueryEscape(tc.value), nil)
+			r.RemoteAddr = "192.0.2.1:1234"
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			var event Event
+			if e := json.Unmarshal(logs.Bytes(), &event); e != nil {
+				t.Fatal(e)
+			}
+			if w.Code != 403 || calls.Load() != before || event.Outcome != "blocked" || len(event.RuleIDs) == 0 {
+				t.Errorf("检测失败 status=%d forwarded=%d event=%+v", w.Code, calls.Load()-before, event)
+			}
+			if strings.Contains(logs.String(), tc.value) {
+				t.Fatal("原始攻击参数写入了日志")
+			}
+		})
+	}
+	for _, v := range []string{"今天的天气", "select shirts", "hello world", "normal@example.test"} {
+		t.Run("normal/"+v, func(t *testing.T) {
+			before := calls.Load()
+			logs.Reset()
+			r := httptest.NewRequest("GET", "http://example.test/search?q="+url.QueryEscape(v), nil)
+			r.RemoteAddr = "192.0.2.1:1234"
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 200 || calls.Load() != before+1 {
+				t.Errorf("正常请求被误拦 status=%d", w.Code)
+			}
+		})
+	}
+}
+
+func TestUnsafeCombinedBodyBudget(t *testing.T) {
+	u, _ := url.Parse("http://127.0.0.1:8080")
+	_, close, e := setup(Options{"block", u, 16 << 20, 32, false, io.Discard})
+	if e == nil {
+		close()
+		t.Fatal("不允许独立合法参数组合消耗超过服务内存")
+	}
+}

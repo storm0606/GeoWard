@@ -77,7 +77,25 @@ func Parse(message string, at time.Time) (Event, bool) {
 			e.Port = p
 		}
 	}
-	return e, e.Source != "" && (e.Protocol == "TCP" || e.Protocol == "UDP") && e.Port > 0 && !at.IsZero()
+	if e.Protocol != "TCP" && e.Protocol != "UDP" && e.Protocol != "ICMP" && e.Protocol != "ICMPV6" && e.Protocol != "" {
+		e.Protocol = "OTHER"
+	}
+	if e.Protocol != "TCP" && e.Protocol != "UDP" {
+		e.Port = 0
+		e.SourcePort = 0
+	}
+	return e, e.Source != "" && ValidProtocolPort(e.Protocol, e.Port) && !at.IsZero()
+}
+
+// 非端口协议记录为端口0（不适用），不能伪造端口号。
+func ValidProtocolPort(proto string, port int) bool {
+	switch proto {
+	case "TCP", "UDP":
+		return port > 0 && port <= 65535
+	case "ICMP", "ICMPV6", "OTHER":
+		return port == 0
+	}
+	return false
 }
 
 // ScanJournal 读取 journalctl -o json 的流。详细记录限量，聚合统计不受详情条数限制。

@@ -23,8 +23,8 @@ import (
 )
 
 type Options struct {
-	Socket, KeyFile, StatsDir, NetworkDB, WebDB, AccessFile, GeoSource, GeoSource6, GeoFormat, Version string
-	Systemd                                                                                            bool
+	Socket, KeyFile, StatsDir, NetworkDB, WebDB, AccessFile, GeoSource, GeoSource6, GeoFormat, GeoDir, Version string
+	Systemd                                                                                                    bool
 }
 type API struct {
 	opts   Options
@@ -34,11 +34,11 @@ type API struct {
 	mu     sync.Mutex
 	tokens float64
 	last   time.Time
-	lookup *GeoLookup
+	lookup *ManagedGeoLookup
 }
 
 func New(o Options) *API {
-	return &API{opts: o, now: time.Now, gate: make(chan struct{}, 2), heavy: make(chan struct{}, 1), tokens: 12, last: time.Now(), lookup: NewGeoLookup(o.GeoFormat, o.GeoSource, o.GeoSource6)}
+	return &API{opts: o, now: time.Now, gate: make(chan struct{}, 2), heavy: make(chan struct{}, 1), tokens: 12, last: time.Now(), lookup: NewManagedGeoLookup(o.GeoDir, o.GeoFormat, o.GeoSource, o.GeoSource6)}
 }
 func reply(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

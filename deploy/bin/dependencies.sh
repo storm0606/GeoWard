@@ -29,9 +29,9 @@ gw_sqlite_compatible() {
 gw_install_apt_dependencies() (
  set -euo pipefail
  local arch=$1; shift
- local suite="$gw_os_codename" mirror security keyring aptdir dep
+ local suite="$gw_os_codename" mirror security keyring aptdir dep components=main
  case "$arch" in amd64|arm64) ;; *) echo '不支持自动安装此架构的依赖。' >&2; exit 1;; esac
- for dep in "$@"; do case "$dep" in nftables|sqlite3) ;; *) echo '拒绝安装非界卫依赖。' >&2; exit 1;; esac; done
+ for dep in "$@"; do case "$dep" in nftables|sqlite3|certbot) ;; *) echo '拒绝安装非界卫依赖。' >&2; exit 1;; esac; done
  case "$gw_os_id:$gw_os_version:$suite" in
   debian:12:bookworm|debian:13:trixie)
    mirror=https://deb.debian.org/debian; security=https://deb.debian.org/debian-security
@@ -39,7 +39,8 @@ gw_install_apt_dependencies() (
   ubuntu:22.04:jammy|ubuntu:24.04:noble|ubuntu:26.04:resolute)
    if [[ "$arch" = arm64 ]]; then mirror=https://ports.ubuntu.com/ubuntu-ports; security=$mirror
    else mirror=https://archive.ubuntu.com/ubuntu; security=https://security.ubuntu.com/ubuntu; fi
-   keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg;;
+   keyring=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+   if [[ " $* " == *' certbot '* ]]; then components="main universe"; fi;;
   *) echo '此发行版未列入自动安装依赖范围，请使用发行版官方源手动安装兼容的 nftables、sqlite3。' >&2; exit 1;;
  esac
  command -v apt-get >/dev/null || { echo '缺少 apt-get，请手动安装依赖。' >&2; exit 1; }
@@ -54,9 +55,9 @@ gw_install_apt_dependencies() (
  chmod 0755 "$aptdir"
  mkdir -m 0755 "$aptdir/empty" "$aptdir/lists" "$aptdir/archives"
  cat >"$aptdir/sources.list" <<SOURCES
-deb [arch=$arch signed-by=$keyring] $mirror $suite main
-deb [arch=$arch signed-by=$keyring] $mirror $suite-updates main
-deb [arch=$arch signed-by=$keyring] $security $suite-security main
+deb [arch=$arch signed-by=$keyring] $mirror $suite $components
+deb [arch=$arch signed-by=$keyring] $mirror $suite-updates $components
+deb [arch=$arch signed-by=$keyring] $security $suite-security $components
 SOURCES
  chmod 0644 "$aptdir/sources.list"
  local -a opts=(

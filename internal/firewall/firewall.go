@@ -82,6 +82,9 @@ type Manager struct {
 	Now        func() time.Time
 }
 
+// ErrBusy 仅表示正常的防火墙事务锁竞争，不代表文件权限或 I/O 故障。
+var ErrBusy = errors.New("另一个防火墙操作正在执行")
+
 func New(dir string) *Manager { return &Manager{Dir: dir, Runner: NFT{}, Now: time.Now} }
 func (m *Manager) lock() (func(), error) {
 	if e := os.MkdirAll(m.Dir, 0700); e != nil {
@@ -105,7 +108,10 @@ func (m *Manager) lock() (func(), error) {
 	}
 	if e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); e != nil {
 		f.Close()
-		return nil, errors.New("另一个防火墙操作正在执行")
+		if errors.Is(e, syscall.EWOULDBLOCK) || errors.Is(e, syscall.EAGAIN) {
+			return nil, ErrBusy
+		}
+		return nil, fmt.Errorf("防火墙状态锁错误：%w", e)
 	}
 	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
 }
@@ -472,6 +478,12 @@ func (m *Manager) rollbackLocked(ctx context.Context, p *Pending) error {
 func (m *Manager) Rollback(ctx context.Context, expiredOnly bool) error {
 	unlock, e := m.lock()
 	if e != nil {
+		// 独立 timer 每 5 秒检查。并行 restore/apply/confirm 正在持锁时，跳过本轮，
+		// 锁释放后下一轮仍会检查到期回滚；不将正常竞争记为 systemd 单元故障。
+		// 人工 rollback 仍须明确失败，其他锁错误仍须报告。
+		if expiredOnly && errors.Is(e, ErrBusy) {
+			return nil
+		}
 		return e
 	}
 	defer unlock()

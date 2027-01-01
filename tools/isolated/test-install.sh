@@ -12,7 +12,7 @@ case "$1" in
 esac
 STUB
 chmod +x /usr/local/bin/systemctl
-archive="/packages/${1:-geoward-0.1.7-dev-linux-amd64.tar.gz}"
+archive="/packages/${1:-geoward-0.1.12-dev-linux-amd64.tar.gz}"
 test -f "$archive"
 (cd /packages && sha256sum -c "$(basename "$archive").sha256")
 tar -xzf "$archive" -C /tmp/pkg
@@ -73,7 +73,12 @@ rm -f "$transcript"
 entry=/var/lib/geoward-ui/entry
 admin=/etc/geoward-ui/admin.json
 first=$(cat "$entry"); hash=$(sha256sum "$admin")
-grep -q "enable --now .*geoward-collect.timer geoward-snapshot.timer geoward-api.socket" /tmp/systemctl.log
+grep -q "enable --now .*geoward-collect.timer geoward-snapshot.timer geoward-api.socket geoward-ssh-probe.socket geoward-control.socket geoward-panel-renew.timer" /tmp/systemctl.log
+for unit in geoward-ssh-probe.socket geoward-ssh-probe@.service geoward-control.socket geoward-control.service geoward-panel-renew.timer; do [[ -f "/etc/systemd/system/$unit" ]]; done
+grep -Fxq 'SocketMode=0600' /etc/systemd/system/geoward-ssh-probe.socket
+grep -Fxq 'CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH' /etc/systemd/system/geoward-ssh-probe@.service
+! grep '^CapabilityBoundingSet=.*CAP_SYS_PTRACE' /etc/systemd/system/geoward-control.service
+! grep '^CapabilityBoundingSet=.*CAP_SYS_PTRACE' /etc/systemd/system/geoward-web.service
 grep -Fxq "ConditionPathExists=!/var/lib/geoward/suspended" /etc/systemd/system/geoward-web.service
 [[ $(geoward admin --file "$admin" --action username) = storm-lab ]]
 [[ ${#first} = 24 ]] && [[ "$first" =~ [a-zA-Z] && "$first" =~ [0-9] ]]
@@ -164,11 +169,14 @@ pty_end
 [[ $(wc -l </tmp/systemctl.log) = "$calls" && -f "$pending" && -x /usr/local/bin/geoward && ! -e /var/lib/geoward/suspended ]]
 rm -f -- "$pending" "$transcript"
 geowardctl stop
+grep -q '^stop geoward-api.socket geoward-api.service geoward-ssh-probe.socket geoward-control.socket geoward-control.service geoward-panel-renew.timer' /tmp/systemctl.log
 geowardctl start
+grep -Fxq 'start geoward-restore.service geoward-web.service geoward-api.socket geoward-ssh-probe.socket geoward-control.socket geoward-panel-renew.timer' /tmp/systemctl.log
 grep -Fxq "start geoward-collect.timer geoward-snapshot.timer" /tmp/systemctl.log
 geowardctl restart
 geowardctl upgrade "$archive" "$(sha256sum "$archive" | cut -d' ' -f1)" >/dev/null
 [[ $(sha256sum "$api_hash") = "$api_fingerprint" ]]
+grep -Fxq 'enable geoward-collect.timer geoward-snapshot.timer geoward-api.socket geoward-ssh-probe.socket geoward-control.socket geoward-panel-renew.timer' /tmp/systemctl.log
 # Seed actual data via collector commands under the log user; test API service and client permissions.
 runuser -u geoward-log -- /usr/local/bin/geoward snapshot --api-readable --db /var/lib/geoward-log/events.db --out-dir /var/lib/geoward-stats
 runuser -u geoward-log -- bash -c 'umask 027; now=$(date +%s); sqlite3 /var/lib/geoward-log/events.db <<SQL
@@ -201,8 +209,12 @@ if [[ -x /work/integration-linux.test ]];then
 fi
 
 [[ $(cat "$entry") = "$second" && $(sha256sum "$admin") = "$hash" ]]
+# 真实管理 broker 的 systemd FD3、身份隔离、nft 实际预检；无 SSH 会话时必须拒绝应用。
+if [[ -x /work/control-linux.test ]]; then GEOWARD_INSTALLED_CONTROL_TEST=1 /work/control-linux.test -test.v -test.run '^TestInstalledControlSocket$'; fi
 if geowardctl upgrade "$archive" "$(printf '%064d' 0)"; then exit 1; fi
 geowardctl uninstall --yes
+grep -Fxq 'disable --now geoward-api.socket geoward-ssh-probe.socket geoward-control.socket geoward-panel-renew.timer' /tmp/systemctl.log
+for unit in geoward-ssh-probe.socket geoward-ssh-probe@.service geoward-control.socket geoward-control.service geoward-panel-renew.timer; do [[ ! -e "/etc/systemd/system/$unit" ]]; done
 [[ ! -e /usr/local/bin/geoward && ! -e /usr/local/bin/geowardctl && -f "$entry" && -f "$admin" && -f "$api_hash" ]]
 nft list table inet unrelated >/dev/null
 echo 'PASS: isolated install, credentials, reinstall, menu lifecycle, verified upgrade, rejection, uninstall (systemctl simulated)'

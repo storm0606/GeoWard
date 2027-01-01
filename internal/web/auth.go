@@ -6,9 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"mime"
 	"net/http"
 	"net/netip"
-	"strings"
 	"sync"
 	"time"
 
@@ -74,10 +74,11 @@ func (s *logins) allowed(ip netip.Addr, now time.Time) bool {
 	return true
 }
 func cookieKey(r *http.Request) ([32]byte, bool) {
-	c, e := r.Cookie(cookieName)
-	if e != nil || len(c.Value) != 43 {
+	cookies := r.CookiesNamed(cookieName)
+	if len(cookies) != 1 || len(cookies[0].Value) != 43 {
 		return [32]byte{}, false
 	}
+	c := cookies[0]
 	if b, e := base64.RawURLEncoding.DecodeString(c.Value); e != nil || len(b) != 32 {
 		return [32]byte{}, false
 	}
@@ -129,14 +130,25 @@ func (s *logins) sameOrigin(r *http.Request) bool {
 	if s.public || r.TLS != nil {
 		scheme = "https"
 	}
-	return r.Header.Get("Origin") == scheme+"://"+r.Host && r.Header.Get("X-GeoWard-Request") == "1"
+	origins, markers := r.Header.Values("Origin"), r.Header.Values("X-GeoWard-Request")
+	return len(origins) == 1 && origins[0] == scheme+"://"+r.Host && len(markers) == 1 && markers[0] == "1"
+}
+
+// 安全相关头只能有一种明确解释；MIME 参数允许合法 charset，而不接受相似前缀。
+func contentType(r *http.Request, want string) bool {
+	values := r.Header.Values("Content-Type")
+	if len(values) != 1 {
+		return false
+	}
+	mt, _, err := mime.ParseMediaType(values[0])
+	return err == nil && mt == want
 }
 func (s *logins) login(w http.ResponseWriter, r *http.Request) {
 	if !s.sameOrigin(r) {
 		http.Error(w, "请求来源无效", 403)
 		return
 	}
-	if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+	if !contentType(r, "application/json") {
 		http.Error(w, "需要 JSON", 415)
 		return
 	}

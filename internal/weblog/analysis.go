@@ -228,6 +228,34 @@ func normalized(raw string) string {
 	return strings.ToLower(s)
 }
 
+// opaquePathID 识别安全入口、令牌和常见长随机标识；误隐藏部分长 ID 比持久化凭据安全。
+func opaquePathID(s string) bool {
+	if strings.HasPrefix(s, "eyj") && strings.Count(s, ".") >= 2 {
+		return true
+	}
+	if len(s) < 20 {
+		return false
+	}
+	var letter, digit bool
+	hexOnly := len(s) >= 32
+	for _, c := range s {
+		switch {
+		case c >= 'a' && c <= 'z':
+			letter = true
+			if c > 'f' {
+				hexOnly = false
+			}
+		case c >= '0' && c <= '9':
+			digit = true
+		case c == '-' || c == '_':
+			hexOnly = false
+		default:
+			return false
+		}
+	}
+	return hexOnly || (letter && digit)
+}
+
 // SafePath 只持久化路径，不记录查询、口令片段或超长标识符。
 func SafePath(raw string) string {
 	// 先去除 query、fragment，再对路径各段脱敏。避免将解码后的查询重新写入日志。
@@ -239,7 +267,7 @@ func SafePath(raw string) string {
 	original := append([]string(nil), seg...)
 	for i, v := range seg {
 		decoded := normalized(v)
-		if len(v) > 80 || strings.ContainsAny(decoded, "?&=#") || strings.Contains(decoded, "@") || strings.Contains(decoded, "token") || strings.Contains(decoded, "password") || strings.Contains(decoded, "secret") {
+		if len(v) > 80 || opaquePathID(decoded) || strings.ContainsAny(decoded, "?&=#@/\\") || strings.Contains(decoded, "%") || strings.Contains(decoded, "token") || strings.Contains(decoded, "password") || strings.Contains(decoded, "secret") {
 			seg[i] = "[redacted]"
 		}
 		if i > 0 && oneOf(normalized(original[i-1]), "token", "password", "reset", "auth", "key", "secret", "invite") {
@@ -248,6 +276,10 @@ func SafePath(raw string) string {
 	}
 	return bounded(strings.Join(seg, "/"), 512)
 }
+
+// 只观察明确的组合线索，避免把单独出现的 SQL/命令词当作攻击。
+var sqlBoolean = regexp.MustCompile(`['"]\s*(?:or|and)\s+['"]?[0-9]+['"]?\s*=\s*['"]?[0-9]+['"]?`)
+var shellMarker = regexp.MustCompile(`(?:;|&&|\|\|?)\s*(?:echo|id|whoami|cat|sh|bash|curl|wget|uname)(?:\s|$|[;&|])`)
 
 // Detect 将 CrowdSec Hub 的检测类别转为独立、受限的 Go 规则。所有日志检测只标记可疑行为。
 func Detect(r Request) Event {
@@ -289,7 +321,7 @@ func Detect(r Request) Event {
 	if strings.Contains(p, "/.env") || strings.Contains(p, "/.git/") || strings.HasSuffix(p, "/.git") || strings.Contains(p, "/wp-config.php.bak") {
 		add("GW-L001", "sensitive-file", "high")
 	}
-	if strings.Contains(p, "../") || strings.Contains(p, `..\`) {
+	if strings.Contains(s, "../") || strings.Contains(s, `..\`) {
 		add("GW-L002", "path-traversal", "high")
 	}
 	if r.Status == 404 || r.Status == 403 {
@@ -303,8 +335,12 @@ func Detect(r Request) Event {
 	if strings.Contains(s, "<script") || strings.Contains(s, "onerror=") {
 		add("GW-L004", "xss", "medium")
 	}
-	if strings.Contains(s, "union select") || strings.Contains(s, "union+select") {
+	query := strings.ReplaceAll(s, "+", " ")
+	if strings.Contains(query, "union select") || sqlBoolean.MatchString(query) {
 		add("GW-L005", "sql-injection", "medium")
+	}
+	if shellMarker.MatchString(query) {
+		add("GW-L007", "command-injection", "medium")
 	}
 	if r.Status == 401 {
 		add("GW-L006", "request-abuse", "low")

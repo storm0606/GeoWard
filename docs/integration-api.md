@@ -47,7 +47,9 @@ services:
       - "${GEOWARD_CLIENT_GID}"
 ```
 
-部署者使用 `getent group geoward-clients` 确定该服务器本机的数字 GID，写入 Compose 的变量；三台服务器的 GID 可能不同。只挂载 Socket 所在**目录**，避免 Socket 文件重新创建后容器仍指向旧 inode。业务容器需有读取其私有 secret 的权限；不要把服务端 `/etc/geoward-api`、统计数据库或整个 `/run` 挂载给业务容器。rootless Docker / userns-remap 需要核对真实 GID 映射；不可为解决权限问题改成 0666。不能从浏览器或 Android 直接调用，业务后端根据已有用户权限展示允许的数据。
+部署者使用 `getent group geoward-clients` 确定该服务器本机的数字 GID，写入 Compose 的变量；不同服务器的 GID 可能不同。只挂载 Socket 所在**目录**，避免 Socket 文件重新创建后容器仍指向旧 inode。业务容器需有读取其私有 secret 的权限；不要把服务端 `/etc/geoward-api`、统计数据库或整个 `/run` 挂载给业务容器。rootless Docker / userns-remap 需要核对真实 GID 映射；不可为解决权限问题改成 0666。不能从浏览器或 Android 直接调用，业务后端根据已有用户权限展示允许的数据。
+
+Key 被重置后，如果宿主机使用原子替换更新单文件 bind mount，运行中的容器可能仍引用旧 inode。必须重建该业务容器或重新挂载后验证新 Key；仅重新读取文件或连续重试不足以解决。若需要在线读取更新，可只读挂载专门用于本业务凭据的最小目录，限制其权限，不扩大挂载范围。
 
 ## 2. 接口清单与约定
 
@@ -76,7 +78,7 @@ services:
 - `since/until` 为本次事件时间窗；`retained_limit` 和 `detail_scope` 描述保留范围。统计不是内核所有数据包或全量网络连接。HTTP 404 也不是自动等同恶意攻击。
 
 ### IP 地域查询
-共享 Web 配置的可信本地 IP 数据源（`/etc/geoward/panel.env` 中 GEO_SOURCE/GEO_SOURCE6/GEO_FORMAT）。支持未压缩、按数值地址排序且互不重叠的 ip2region 原始文本及 DB-IP City Lite 官方八列 CSV。文件最大 250 MiB，单条最大 1 MiB；初次异步顺序校验，建立每 256 条一个偏移的稀疏索引；后续按原文件二分定位，不重复全表扫描，不常驻全量 IP 数据。文件更换时自动重新建索引。不接入商业 API，也不下载数据文件；gzip 数据供 Web 导入仍支持，业务查询须先由管理员解压并配置源文件权限。
+共享 Web 管理的本机地域数据（`/var/lib/geoward-geo` 的已校验快照），兼容旧版 `/etc/geoward/panel.env` 中 GEO_SOURCE/GEO_SOURCE6/GEO_FORMAT。支持未压缩、按数值地址排序且互不重叠的 ip2region 原始文本及 DB-IP City Lite 官方八列 CSV。文件最大 250 MiB（包括 Web 导入解压后的文件，压缩输入也受 250 MiB 限制），单条最大 1 MiB；初次异步顺序校验，建立每 256 条一个偏移的稀疏索引；后续按原文件二分定位，不重复全表扫描，不常驻全量 IP 数据。文件更换时自动重新建索引。不接入商业 API，不由业务请求触发下载；管理员可在 Web 下载官方 ip2region 数据或导入 gzip；DB-IP 的全量 CSV 可能已超出此限制，不可作为直接可用的默认数据源。MMDB 不属于当前支持的输入格式；管理源自动校验、解压、设置只读组权限并原子切换，业务 API 无需重启。
 返回 `location_status`：found、not_found、not_configured、index_building、source_invalid、source_unavailable、source_ambiguous。found 时 location 包含 country/province/city/source；来源为 DB-IP 时业务展示也必须提供 [DB-IP.com](https://db-ip.com/) 归属链接。IP 数据精度由源决定，不能保证物理位置；返回 index_building 可约 3 秒后重试，不需要高频轮询。
 
 ### 错误格式与限额
@@ -185,3 +187,5 @@ func geoStatus(ctx context.Context)(json.RawMessage,error){
 4. API v1 不接受写策略、修改管理员、重置安全入口、执行命令或查看原始 Cookie/令牌。如以后需要受限封禁、告警/订阅或策略写入，另做明确授权、审计及可回滚设计。
 
 **当前只提供界卫 API 与接入示例，不会自行修改业务服务、服务器或防火墙。**
+
+0.1.10-dev 新增 `host_wide` 生效策略字段，表示本机及 DNAT 发布入站所有协议。网络样本支持 ICMP、ICMPV6、OTHER；非端口协议用 port=0、source_port=0 表示不适用（不是实际 0 端口），聚合与筛选支持 protocol 和 port=0。

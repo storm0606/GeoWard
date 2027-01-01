@@ -16,6 +16,9 @@ import (
 
 type Selector struct{ Country, Province, City string }
 
+// ErrNoMatchingRegion 允许多地址族数据源分别筛选，只有整体结果为空才拒绝应用。
+var ErrNoMatchingRegion = errors.New("地域筛选结果为空，拒绝生成")
+
 func norm(s string) string {
 	s = strings.ToLower(strings.TrimSpace(s))
 	switch s {
@@ -33,7 +36,16 @@ func norm(s string) string {
 	return s
 }
 func (s Selector) Match(country, province, city string) bool {
-	return norm(s.Country) == norm(country) && (s.Province == "" || norm(s.Province) == norm(province)) && (s.City == "" || norm(s.City) == norm(city))
+	return s.matchCode(country, province, city, "")
+}
+
+func (s Selector) matchCode(country, province, city, code string) bool {
+	// 官方 ip2region 最近数据包含 ISO alpha-2 列，DB-IP 则直接用国家码。
+	// 只匹配明确的国家名、现有中英别名、或合法的源库国家码，不猜译未知中文名。
+	code = strings.TrimSpace(code)
+	validCode := len(code) == 2 && ((code[0] >= 'A' && code[0] <= 'Z') || (code[0] >= 'a' && code[0] <= 'z')) && ((code[1] >= 'A' && code[1] <= 'Z') || (code[1] >= 'a' && code[1] <= 'z'))
+	countryMatches := norm(s.Country) == norm(country) || (validCode && norm(s.Country) == norm(code))
+	return countryMatches && (s.Province == "" || norm(s.Province) == norm(province)) && (s.City == "" || norm(s.City) == norm(city))
 }
 func Range(start, end netip.Addr) ([]netip.Prefix, error) {
 	if !start.IsValid() || !end.IsValid() || start.Is4In6() || end.Is4In6() || start.Zone() != "" || end.Zone() != "" || start.BitLen() != end.BitLen() || start.Compare(end) > 0 {
@@ -72,22 +84,14 @@ func Load(r io.Reader, format string, s Selector) ([]netip.Prefix, error) {
 		return nil, errors.New("必须选择国家")
 	}
 	var out []netip.Prefix
-	add := func(fields []string) error {
-		if len(fields) < 5 {
-			return errors.New("地域记录列不足")
-		}
-		if !s.Match(fields[2], fields[3], fields[4]) {
+	var previousEnd, pendingStart, pendingEnd netip.Addr
+	// 同一筛选条件下连续无间隙的区间可安全合并，再拆成最小 CIDR。
+	// 官方原始库按运营商等字段细分；不先合并，中国 IPv4 单独就超过五万前缀上限。
+	flush := func() error {
+		if !pendingStart.IsValid() {
 			return nil
 		}
-		start, e := netip.ParseAddr(strings.TrimSpace(fields[0]))
-		if e != nil {
-			return e
-		}
-		end, e := netip.ParseAddr(strings.TrimSpace(fields[1]))
-		if e != nil {
-			return e
-		}
-		ps, e := Range(start, end)
+		ps, e := Range(pendingStart, pendingEnd)
 		if e != nil {
 			return e
 		}
@@ -100,6 +104,43 @@ func Load(r io.Reader, format string, s Selector) ([]netip.Prefix, error) {
 			}
 		}
 		out = append(out, ps...)
+		pendingStart, pendingEnd = netip.Addr{}, netip.Addr{}
+		return nil
+	}
+	add := func(fields []string) error {
+		if len(fields) < 5 {
+			return errors.New("地域记录列不足")
+		}
+		start, e := netip.ParseAddr(strings.TrimSpace(fields[0]))
+		if e != nil {
+			return e
+		}
+		end, e := netip.ParseAddr(strings.TrimSpace(fields[1]))
+		if e != nil {
+			return e
+		}
+		if start.Is4In6() || end.Is4In6() || start.Zone() != "" || end.Zone() != "" || start.BitLen() != end.BitLen() || start.Compare(end) > 0 {
+			return errors.New("无效 IP 区间")
+		}
+		if previousEnd.IsValid() && start.Compare(previousEnd) <= 0 {
+			return errors.New("地域源未排序或存在重叠区间")
+		}
+		previousEnd = end
+		code := ""
+		if format == "ip2region" && len(fields) >= 7 {
+			code = fields[6]
+		}
+		if !s.matchCode(fields[2], fields[3], fields[4], code) {
+			return nil
+		}
+		if pendingEnd.IsValid() && pendingEnd.Next() == start && pendingEnd.BitLen() == start.BitLen() {
+			pendingEnd = end
+			return nil
+		}
+		if e = flush(); e != nil {
+			return e
+		}
+		pendingStart, pendingEnd = start, end
 		return nil
 	}
 	switch format {
@@ -129,7 +170,7 @@ func Load(r io.Reader, format string, s Selector) ([]netip.Prefix, error) {
 			if line == "" || strings.HasPrefix(line, "#") {
 				continue
 			}
-			if e := add(strings.Split(line, "|")); e != nil {
+			if e := add(strings.SplitN(line, "|", 8)); e != nil {
 				return nil, fmt.Errorf("第 %d 行: %w", i, e)
 			}
 		}
@@ -139,8 +180,11 @@ func Load(r io.Reader, format string, s Selector) ([]netip.Prefix, error) {
 	default:
 		return nil, errors.New("格式仅支持 dbip、ip2region")
 	}
+	if e := flush(); e != nil {
+		return nil, e
+	}
 	if len(out) == 0 {
-		return nil, errors.New("地域筛选结果为空，拒绝生成")
+		return nil, ErrNoMatchingRegion
 	}
 	slices.SortFunc(out, func(a, b netip.Prefix) int {
 		if c := a.Addr().Compare(b.Addr()); c != 0 {

@@ -60,3 +60,19 @@ func TestRejectWrongDBIPLayoutAndLongRecord(t *testing.T) {
 		t.Fatal("接受全地址地域")
 	}
 }
+
+func TestCountryCodeMatching(t *testing.T) {
+	data := "192.0.2.0|192.0.2.255|Japan|Tokyo|Tokyo|Provider|JP\n"
+	for _, country := range []string{"Japan", "JP", "jp"} {
+		p, e := Load(strings.NewReader(data), "ip2region", Selector{country, "Tokyo", ""})
+		if e != nil || len(p) != 1 || p[0].String() != "192.0.2.0/24" {
+			t.Fatal(country, p, e)
+		}
+	}
+	if _, e := Load(strings.NewReader(data), "ip2region", Selector{"日本", "", ""}); e == nil {
+		t.Fatal("未知中文国名不应猜译")
+	}
+	if _, e := Load(strings.NewReader("192.0.2.0|192.0.2.255|Unknown|Unknown|Unknown|Provider|0\n"), "ip2region", Selector{"0", "", ""}); e == nil {
+		t.Fatal("保留占位符不应当国家码")
+	}
+}

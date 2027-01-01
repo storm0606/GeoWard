@@ -3,7 +3,7 @@
 set -eu
 umask 077
 
-version=0.1.7-dev
+version=0.1.12-dev
 repo=https://github.com/storm0606/GeoWard
 check_only=false
 
@@ -32,11 +32,11 @@ done
 case "$(uname -m)" in
     x86_64|amd64)
         arch=amd64
-        expected=80d97a62202d4758ac673ce5a07c984e0d61d587bbec14364e5bbb21c888e5ee
+        expected=3a4b0e9a818bce5946d7b218c59c4b2dd7476780f294e5fe61c72d4b7305a490
         ;;
     aarch64|arm64)
         arch=arm64
-        expected=bdda4893972aa6cca6d6aede6f05322fd9cd72ab6b46c1aa2f90cebffa3b67bb
+        expected=1d9bb4d06e95588bb887f8abf432ae6c0185aa7277be45dec3bec2c5b901142a
         ;;
     *) echo '不支持该架构；仅提供 amd64 和 arm64。' >&2; exit 1 ;;
 esac

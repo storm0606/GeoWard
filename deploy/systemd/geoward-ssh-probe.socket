@@ -1,0 +1,15 @@
+[Unit]
+Description=GeoWard 独立只读 SSH 检查套接字
+ConditionPathExists=!/var/lib/geoward/suspended
+[Socket]
+ListenStream=/run/geoward-ssh-probe/peers.sock
+SocketUser=root
+SocketGroup=root
+SocketMode=0600
+DirectoryMode=0700
+Accept=yes
+Backlog=4
+MaxConnections=2
+RemoveOnStop=yes
+[Install]
+WantedBy=sockets.target

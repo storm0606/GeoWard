@@ -21,7 +21,7 @@ while [ "$#" -gt 0 ]; do
  --output) out=$2; shift;;
  --proto) [ "$2" = '=https' ]; https=1; shift;;
  --proto-redir) [ "$2" = '=https' ]; redirect=1; shift;;
- https://github.com/storm0606/GeoWard/releases/download/v0.1.7-dev/geoward-0.1.7-dev-linux-*.tar.gz) url=$1;;
+ https://github.com/storm0606/GeoWard/releases/download/v0.1.12-dev/geoward-0.1.12-dev-linux-*.tar.gz) url=$1;;
  esac
  shift
 done
@@ -36,7 +36,7 @@ export PATH="/tmp/gw-bootstrap-fixtures:$PATH"
 cleaned() { if compgen -G '/tmp/geoward-bootstrap.*' >/dev/null; then echo '临时目录未清理'; exit 1; fi; }
 # 真实 x86 Linux --check 实际调用原包内安装器和静态二进制，无系统修改。
 sh "$entry" --check >/tmp/gw-check.log
-grep -q '包校验通过: 0.1.7-dev amd64' /tmp/gw-check.log
+grep -q '包校验通过: 0.1.12-dev amd64' /tmp/gw-check.log
 [[ ! -e /etc/geoward/installed ]]; cleaned
 # 非法下载或损坏包均拒绝，且清理临时目录。
 for mode in fail corrupt; do
@@ -56,7 +56,7 @@ set -eu
 [ "$2" = --check ]
 cd "$(dirname "$1")"
 [ "$(cat ARCHITECTURE)" = arm64 ]
-[ "$(cat VERSION)" = 0.1.7-dev ]
+[ "$(cat VERSION)" = 0.1.12-dev ]
 [ ! -e docs ] && [ ! -e README.md ] && [ -s LICENSE ] && [ -s THIRD_PARTY_NOTICES.md ]
 sha256sum -c SHA256SUMS >/dev/null
 echo 'ARM64 选包及包内校验通过（不执行 ARM 二进制）'
@@ -91,7 +91,7 @@ exec {pty_in}>&-
 cat <&"$pty_out" >>"$transcript"; exec {pty_out}>&-; wait "$pty_pid"
 if grep -Fq 'Fixture-Only-Bootstrap-Password' "$transcript"; then echo '密码回显'; exit 1; fi
 [[ -f /etc/geoward/installed && -f /etc/geoward-api/key.sha256 ]]
-[[ $(geoward version) = 0.1.7-dev ]]
+[[ $(geoward version) = 0.1.12-dev ]]
 [[ $(geoward admin --file /etc/geoward-ui/admin.json --action username) = bootstrap-fixture ]]
 [[ $(stat -c '%a' /etc/geoward-ui/admin.json) = 640 ]]
 grep -q '^LISTEN=127.0.0.1:8787$' /etc/geoward/panel.env

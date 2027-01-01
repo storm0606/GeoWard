@@ -24,3 +24,12 @@ func TestDetailsLimitNotTotals(t *testing.T) {
 		t.Fatalf("%+v %v", s, e)
 	}
 }
+
+func TestHostWideProtocolsWithoutPorts(t *testing.T) {
+	for _, tc := range []struct{ wire, want string }{{"ICMP", "ICMP"}, {"ICMPv6", "ICMPV6"}, {"47", "OTHER"}} {
+		e, ok := Parse("GeoWard geo IN=eth0 SRC=192.0.2.2 DST=192.0.2.3 PROTO="+tc.wire, time.Now())
+		if !ok || e.Protocol != tc.want || e.Port != 0 || !ValidProtocolPort(e.Protocol, e.Port) {
+			t.Fatalf("非端口协议应保留: %+v %v", e, ok)
+		}
+	}
+}

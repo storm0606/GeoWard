@@ -104,6 +104,11 @@ td.outcome-blocked{color:var(--danger);font-weight:600}
 .bar.is-leading::-moz-progress-bar{background:var(--accent)}
 .bar-row .count{text-align:right;font-size:12px;color:var(--secondary)}
 .alert{color:var(--danger)}
+.operation-feedback{font-size:13px;color:var(--secondary);overflow-wrap:anywhere;line-height:1.6}
+.operation-feedback:not(:empty){margin-top:12px;padding:8px 12px;border-left:2px solid var(--line);background:var(--raised)}
+.operation-feedback[data-kind=error],#wafBudget[data-kind=error]{color:var(--danger)}
+.operation-feedback[data-kind=error]{border-color:var(--danger)}
+.operation-feedback[data-kind=success]{border-color:var(--accent);color:var(--accent)}
 #status{font-size:13px;color:var(--secondary);max-width:100%;overflow-wrap:anywhere}
 .auth{display:flex;gap:12px;align-items:flex-end}
 .auth .field{flex:1;margin:0}.auth input{min-width:0}
@@ -167,3 +172,18 @@ footer{padding:20px 0;color:var(--muted);font-size:12px}
 .login-error:empty{display:none}
 .login-foot{color:var(--muted);font-size:13px;margin:16px 4px 0}
 @media(max-width:480px){.login-body{padding:20px}.login-panel{padding:24px}}
+/* 管理面板新增操作仍采用 4px 节奏、石墨表面及单一青绿强调色。 */
+.settings-detail{margin-top:16px;padding-top:12px;border-top:1px solid var(--line)}
+.settings-detail summary{cursor:pointer;font-weight:500;color:var(--secondary);padding:4px 0}
+.settings-detail[open] summary{margin-bottom:12px}
+.checkline{display:flex;align-items:flex-start;gap:8px;color:var(--secondary);line-height:1.6;margin:8px 0;overflow-wrap:anywhere}
+.checkline input{flex:0 0 16px;width:16px;height:16px;min-height:16px;margin:4px 0 0;accent-color:var(--accent)}
+.inline-action{display:flex;gap:8px;align-items:center;align-self:end;flex-wrap:wrap}
+.field select[multiple]{min-height:112px;padding:8px;white-space:normal}
+.field select[multiple] option{padding:8px 4px;border-radius:4px}
+#collectorList{display:grid;gap:8px;text-align:left;padding:0;margin-bottom:16px}
+.collector-row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+.collector-label{min-width:0;flex:1;overflow-wrap:anywhere}
+#panelTLSDetail,#geoSourceDetail,#pendingState{overflow-wrap:anywhere;white-space:pre-wrap}
+[hidden]{display:none!important}
+@media(max-width:640px){.collector-row{align-items:flex-start}.inline-action{align-self:start}.policy-actions{position:static;flex-wrap:wrap}}

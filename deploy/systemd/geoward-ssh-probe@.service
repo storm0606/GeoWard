@@ -1,0 +1,29 @@
+[Unit]
+Description=GeoWard 只读 SSH 会话核验实例
+ConditionPathExists=!/var/lib/geoward/suspended
+[Service]
+Type=exec
+User=root
+Group=root
+ExecStart=/usr/local/bin/geoward ssh-peers-helper
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0077
+NoNewPrivileges=yes
+# CAP_SYS_PTRACE 仅用于 ss 读取其他 sshd 进程的 /proc/PID/fd；不会交给面板或控制代理。
+CapabilityBoundingSet=CAP_SYS_PTRACE CAP_DAC_READ_SEARCH
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+# CAP_SYS_PTRACE 仅让 /proc/PID/fd 访问检查通过，不允许主动附加或读写进程内存。
+SystemCallFilter=~ptrace process_vm_readv process_vm_writev
+ProtectKernelLogs=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+PrivateDevices=yes
+PrivateTmp=yes
+MemoryMax=40M
+TasksMax=8
+RuntimeMaxSec=20

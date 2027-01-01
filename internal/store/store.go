@@ -95,7 +95,7 @@ func (d DB) Write(ctx context.Context, rows []Row, last string, now time.Time) e
 		}
 		// 只接收经过事件解析器的记录；所有文本按十六进制字面量编码。
 		v := r.Event
-		if v.At.IsZero() || v.Source == "" || v.Port < 1 || v.Port > 65535 || (v.Protocol != "TCP" && v.Protocol != "UDP") {
+		if v.At.IsZero() || v.Source == "" || !events.ValidProtocolPort(v.Protocol, v.Port) {
 			return errors.New("无效事件")
 		}
 	}

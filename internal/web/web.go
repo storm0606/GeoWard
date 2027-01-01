@@ -25,6 +25,7 @@ import (
 	"geoward/internal/admin"
 	"geoward/internal/entry"
 	"geoward/internal/geo"
+	"geoward/internal/geosource"
 	"geoward/internal/policy"
 	"geoward/internal/stream"
 )
@@ -34,13 +35,15 @@ var assets embed.FS
 
 type App struct {
 	Draft, AdminFile, StatsDir, GeoSource, GeoSource6, GeoFormat string
-	EntryFile, PublicHost                                        string
+	EntryFile, PublicHost, GeoDir, ControlSocket                 string
 	TrustedProxy                                                 bool
 	AccessCheck                                                  func(netip.Addr) bool
 }
 
 func (a App) Handler() http.Handler {
 	mux := http.NewServeMux()
+	// 大统计快照、草稿和规则文本占用较多内存，单独控制并发。
+	heavy := make(chan struct{}, 2)
 	sessions := newLogins(a.AdminFile, a.PublicHost != "")
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		name := "login.html"
@@ -77,10 +80,25 @@ func (a App) Handler() http.Handler {
 				http.Error(w, "请求来源无效", 403)
 				return
 			}
+			// 单次请求已有大小限制，但并发多个大请求仍会耗尽 50 MiB 工作台。
+			switch r.URL.Path {
+			case "/api/stats", "/api/web-stats", "/api/draft", "/api/preview":
+				select {
+				case heavy <- struct{}{}:
+					defer func() { <-heavy }()
+				default:
+					w.Header().Set("Retry-After", "1")
+					http.Error(w, "工作台正在处理其他大请求，请稍后刷新", http.StatusTooManyRequests)
+					return
+				}
+			}
 			fn(w, r)
 		}
 	}
 	mux.HandleFunc("POST /api/login", sessions.login)
+	var geoJobs geosource.Job
+	geoGate := make(chan struct{}, 1)
+	a.registerManagement(mux, auth, &geoJobs, geoGate)
 	mux.HandleFunc("POST /api/logout", auth(func(w http.ResponseWriter, r *http.Request) {
 		sessions.revoke(w, r)
 		writeJSON(w, map[string]bool{"ok": true})
@@ -91,7 +109,8 @@ func (a App) Handler() http.Handler {
 			http.Error(w, "未授权", 401)
 			return
 		}
-		writeJSON(w, map[string]string{"username": rec.Username, "geo_format": a.GeoFormat})
+		format, _, _ := a.geoPaths()
+		writeJSON(w, map[string]string{"username": rec.Username, "geo_format": format})
 	}))
 	var entryMu sync.Mutex
 	mux.HandleFunc("GET /api/entry", auth(func(w http.ResponseWriter, r *http.Request) {
@@ -103,7 +122,7 @@ func (a App) Handler() http.Handler {
 		writeJSON(w, map[string]string{"path": "/" + v + "/"})
 	}))
 	mux.HandleFunc("POST /api/entry", auth(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+		if !contentType(r, "application/json") {
 			http.Error(w, "需要 JSON", 415)
 			return
 		}
@@ -176,7 +195,7 @@ func (a App) Handler() http.Handler {
 	}))
 	edit := func(save bool) http.HandlerFunc {
 		return auth(func(w http.ResponseWriter, r *http.Request) {
-			if !strings.HasPrefix(r.Header.Get("Content-Type"), "application/json") {
+			if !contentType(r, "application/json") {
 				http.Error(w, "需要 JSON", 415)
 				return
 			}
@@ -201,17 +220,25 @@ func (a App) Handler() http.Handler {
 	}
 	mux.HandleFunc("POST /api/preview", edit(false))
 	mux.HandleFunc("PUT /api/draft", edit(true))
-	regionGate := make(chan struct{}, 1)
 	mux.HandleFunc("POST /api/regions", auth(func(w http.ResponseWriter, r *http.Request) {
-		if a.GeoSource == "" && a.GeoSource6 == "" {
-			http.Error(w, "尚未配置地域源", 404)
+		format, paths, ge := a.geoPaths()
+		if ge != nil {
+			http.Error(w, "地域源配置无法读取", 503)
+			return
+		}
+		if len(paths) == 0 {
+			http.Error(w, "尚未配置地域源，请先下载官方数据或上传文件", 404)
 			return
 		}
 		select {
-		case regionGate <- struct{}{}:
-			defer func() { <-regionGate }()
+		case geoGate <- struct{}{}:
+			defer func() { <-geoGate }()
 		default:
 			http.Error(w, "正在生成地域集合", 429)
+			return
+		}
+		if geoJobs.Status().Running {
+			http.Error(w, "地域库正在下载及校验，请稍后生成", 429)
 			return
 		}
 		var selector geo.Selector
@@ -231,11 +258,14 @@ func (a App) Handler() http.Handler {
 			return
 		}
 		all := []string{}
-		for _, p := range []string{a.GeoSource, a.GeoSource6} {
+		for _, p := range paths {
 			if p == "" {
 				continue
 			}
-			values, e := readGeoSource(p, a.GeoFormat, selector)
+			values, e := readGeoSource(p, format, selector)
+			if errors.Is(e, geo.ErrNoMatchingRegion) {
+				continue
+			}
 			if e != nil {
 				http.Error(w, e.Error(), 422)
 				return
@@ -245,6 +275,10 @@ func (a App) Handler() http.Handler {
 				return
 			}
 			all = append(all, values...)
+		}
+		if len(all) == 0 {
+			http.Error(w, "没有匹配的地域网段", 422)
+			return
 		}
 		writeJSON(w, map[string]any{"prefixes": all, "count": len(all)})
 	}))
@@ -445,8 +479,8 @@ func readGeoSource(path, format string, selector geo.Selector) ([]string, error)
 }
 
 type ServeOptions struct {
-	Addr, Draft, AdminFile, StatsDir, GeoSource, GeoSource6, GeoFormat, EntryFile, PublicHost, AccessFile, TLSCert, TLSKey string
-	TrustedProxy                                                                                                           bool
+	Addr, Draft, AdminFile, StatsDir, GeoSource, GeoSource6, GeoFormat, EntryFile, PublicHost, AccessFile, TLSCert, TLSKey, GeoDir, ControlSocket string
+	TrustedProxy                                                                                                                                  bool
 }
 
 func Serve(ctx context.Context, o ServeOptions) error {
@@ -483,12 +517,15 @@ func Serve(ctx context.Context, o ServeOptions) error {
 	if _, e := admin.Read(o.AdminFile); e != nil {
 		return fmt.Errorf("管理员配置不可用: %w", e)
 	}
-	a := App{Draft: o.Draft, AdminFile: o.AdminFile, StatsDir: o.StatsDir, GeoSource: o.GeoSource, GeoSource6: o.GeoSource6, GeoFormat: o.GeoFormat, EntryFile: o.EntryFile, PublicHost: o.PublicHost, TrustedProxy: o.TrustedProxy}
+	a := App{Draft: o.Draft, AdminFile: o.AdminFile, StatsDir: o.StatsDir, GeoSource: o.GeoSource, GeoSource6: o.GeoSource6, GeoFormat: o.GeoFormat, GeoDir: o.GeoDir, ControlSocket: o.ControlSocket, EntryFile: o.EntryFile, PublicHost: o.PublicHost, TrustedProxy: o.TrustedProxy}
 	if public {
 		cache := &access.Cache{Path: o.AccessFile}
 		a.AccessCheck = func(ip netip.Addr) bool { return cache.Allows(ip, time.Now()) }
 	}
-	srv := &http.Server{Addr: o.Addr, Handler: a.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16 << 10}
+	// 管理面板单用户操作使用 HTTP/1.1，防止单个 TLS 连接以 HTTP/2 多路流绕开连接并发限制。
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	srv := &http.Server{Addr: o.Addr, Handler: a.Handler(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 20 * time.Second, IdleTimeout: 20 * time.Second, MaxHeaderBytes: 16 << 10, ConnState: limitConnections(32), Protocols: protocols}
 	l, e := net.Listen("tcp", o.Addr)
 	if e != nil {
 		return e

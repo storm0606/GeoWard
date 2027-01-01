@@ -1,4 +1,4 @@
-# 界卫一键部署、安全入口与 SSH 管理（0.1.7-dev）
+# 界卫一键部署、安全入口与 SSH 管理（0.1.12-dev）
 
 本地发行包支持 Linux amd64 / arm64，无需安装 Docker、PostgreSQL 或 Redis。安装器默认仅启动本机回环管理面板、回滚/恢复及内核采样与快照定时器，不启用新地域规则、不改变原有防火墙、代理、Web 服务或云安全组；增强 WAF 不自动运行。正式上线前仍需逐台验收。
 
@@ -19,16 +19,16 @@ curl -q -fsSL --proto '=https' --proto-redir '=https' https://raw.githubusercont
 在项目目录（Go 1.27.5）：
 ```sh
 bash tools/package.sh
-# .build/packages/geoward-0.1.7-dev-linux-amd64.tar.gz
-# .build/packages/geoward-0.1.7-dev-linux-arm64.tar.gz
+# .build/packages/geoward-0.1.12-dev-linux-amd64.tar.gz
+# .build/packages/geoward-0.1.12-dev-linux-arm64.tar.gz
 # 每个包附独立 SHA256 文件；README 与 docs 仅保留于 GitHub。
 ```
 
 将正确架构的压缩包和独立校验值上传至授权服务器。先对照可信渠道提供的 SHA256，再解包：
 ```sh
-sha256sum -c geoward-0.1.7-dev-linux-amd64.tar.gz.sha256
+sha256sum -c geoward-0.1.12-dev-linux-amd64.tar.gz.sha256
 mkdir -p geoward-package
-tar -xzf geoward-0.1.7-dev-linux-amd64.tar.gz -C geoward-package
+tar -xzf geoward-0.1.12-dev-linux-amd64.tar.gz -C geoward-package
 cd geoward-package
 bash install.sh --check
 sudo bash install.sh
@@ -60,6 +60,25 @@ sudo geowardctl reset-entry
 
 公开 Web 的静态资源和 API 使用相同的门禁。只有当前实际生效的允许或拒绝地域规则可发布门禁；草稿、不完整待确认策略、暂停、observe 或过期快照均不允许公网访问。内核策略切换前关闭 Web 门禁，完成后发布实际策略；超时回滚恢复之前门禁，重启只恢复确认版本。root 每 5 秒检查回滚，地域快照最迟 60 秒失效，约 35 秒检查内核确认状态并续期（不每次请求重扫数据库）；Web 只读快照，重新载入时把 CIDR 合并区间后二分查找。可信 SSH 保险 IP 不绕开公网面板地域白名单。比如仅允许天津，则非天津真实来源的 Web 请求即使知道 URL 及令牌也拒绝。源地址识别及公网 TLS 必须在真实部署时验收。
 
+## Web 管理和地域数据源（0.1.8-dev）
+
+登录后，地域防护的“地域数据库”可以直接下载官方 ip2region IPv4/IPv6 原始库，或选择 ip2region TXT、DB-IP City CSV（支持 gzip）。异步下载固定官方仓库的同一提交，大小有界，两个地址族校验后共同原子切换；原数据在失败时保持。源文件保存在 `/var/lib/geoward-geo`，Web 与只读业务 API 通过专用组读取，后者按 manifest 修订自动重建稀疏索引。不向外部发送待查询 IP，不捆绑地域库。DB-IP 需保留来源署名，过大的全量 CSV 超过单文件上限时不能直接上传。
+
+端口与协议真实读取网卡、地址、默认路由提示，不接受手工虚构的网卡名。Web 可进行管理代理支持的全部实际操作，包含策略预检/应用/限时确认/回滚/停用、日志采集配置及启停、增强 WAF 配置及启停、面板 HTTPS 配置。Web 仍非 root，管理 socket 仅本机 Web 服务账号和 root 可用，无任意命令能力。管理员密码、业务 API Key 重置及卸载仍保留 SSH 专用入口。
+
+## HTTPS 证书模式
+
+两种 HTTPS 模式在 Web 系统设置和 SSH `geowardctl` 菜单 14–16 中均可选择。也可恢复默认仅本机/隧道模式。公开面板必须先完成允许/拒绝地域策略的实际确认；切换时只重启界卫 Web 管理服务，保留其他代理和原有业务服务，失败恢复原配置。
+
+1. **手动证书**：输入实际域名、HTTPS 端口、服务器 PEM 证书和私钥绝对路径；根管理服务核验安全文件类型、属主与权限、有效期、域名匹配及密钥配对，将证书复制到专用权限目录。原始证书私钥不通过 Web 返回。浏览器还必须信任签发机构。
+2. **自动签发和续期**：系统已授权的可选 Certbot 依赖通过 SSH 菜单 17 或 `sudo geowardctl install-certbot --yes` 从发行版签名源安装；不默认安装。输入域名、端口、注册邮箱并明确同意 Let's Encrypt 订户协议。Certbot 使用独立状态路径 `/var/lib/geoward-acme`，不占用其他应用的 ACME 账户。HTTP-01 必须公网 TCP 80 可达，选择独立验证时 80 端口必须空闲；如已有反向代理，应先配置 `/.well-known/acme-challenge/` 映射到 `/var/lib/geoward-acme-webroot`，再选择已有反代验证。地域白名单保护 TCP 80 时自动申请会安全拒绝，不能绕过策略；可改用已有证书（例如外部 DNS-01 自动续期证书）。仅已选自动模式由独立 timer 每天检查，证书即将到期才申请更新并重载。
+
+从 0.1.11-dev 开始，SSH 可直接使用 `sudo geowardctl panel-public --host panel.example.com --cert-path /path/to/fullchain.pem --key-path /path/to/privkey.pem`，默认公开 HTTPS 8787；默认使用已有证书，显式 `--mode auto` 可选自动签发。可指定其它高端口，禁止使用 `--mode local` 伪装公网明文。其内部复用同一证书校验、已确认地域状态、事务重启和失败回退，不自动开放防火墙。初装继续使用 127.0.0.1:8787，后续依据管理员明确选择切换。
+
+公开监听、云安全组及现有其他防火墙仍需要管理员逐项核验。保持 SSH 应急通道；不使用明文 HTTP 公网登录，不自动停止已有服务、不自动调整其他防火墙。若 Web 切换后断开，先 SSH `sudo geowardctl panel-status` 确认；必要时使用 `sudo geowardctl panel-configure --mode local --port 8787` 恢复回环。
+
+参考：[Certbot 官方使用手册](https://eff-certbot.readthedocs.io/en/stable/using.html)、[Let's Encrypt HTTP-01 说明](https://letsencrypt.org/docs/challenge-types/)。
+
 ## sing-box / xray
 
 所有显式代理公网入站端口（包括 UDP 跳跃端口）按实际地域策略判定，不因 SSH 可信地址豁免；合法代理端口并非额外开放，现有服务自有防火墙或云安全组仍生效。已建立 TCP/UDP 连接、相关回包、发起的出站连接不被新入站规则阻断。绝不将代理所有动态临时 socket 视为入站口。用户确认代理入站同样受地域限制。
@@ -80,13 +99,13 @@ sudo geowardctl stop
 sudo geowardctl restart
 sudo geowardctl entry
 sudo geowardctl reset-entry
-sudo geowardctl upgrade /path/geoward-0.1.7-dev-linux-amd64.tar.gz <独立校验的SHA256>
+sudo geowardctl upgrade /path/geoward-0.1.12-dev-linux-amd64.tar.gz <独立校验的SHA256>
 sudo geowardctl uninstall --yes
 ```
 
 - stop 仅暂停界卫专用表和界卫管理/采集服务，保留确认策略与数据，暂停标记避免重启自动恢复旧规则；start/resume 恢复确认策略、门禁和采样定时器。尚有待确认规则须先确认或回滚。
 - restart 恢复/确认本项目状态并重启管理面板；不重启 sing-box、xray、Caddy、Nginx 或 Docker，也不重启增强 WAF。已确认规则未变化时不替换内核表。
-- update/upgrade 当前仅支持独立校验 SHA256 的可信本地安装包。不会自动从任意外部链接下载执行。
+- update/upgrade 当前仅支持独立校验 SHA256 的可信本地安装包。不会自动从任意外部链接下载执行。 先从 GitHub 对应版本选择本机架构的 tar.gz 与校验值，在 SSH 菜单 6 输入完整文件路径和 64 位 SHA256。旧版菜单使用 /tmp；若该目录为 noexec，可在 root 私有可执行目录解包后执行经校验的 install.sh，不要修改主机 noexec 安全设置。0.1.12-dev 起菜单由 root 所有且普通用户不可写的 /opt/geoward 建立私有暂存区，避免 /tmp noexec 阻塞。
 - 卸载需要明确确认，释放界卫专用保护，禁用所属服务和定时器，移除本项目安装入口；保留配置、凭证、历史统计及版本归档，不删除其他程序、系统依赖或业务数据。增强 WAF 承载业务时先回切源站。
 - 安装器、菜单及 Web 都不会覆盖全局 nftables、修改 sing-box/xray 监听配置或自行打开安全组。
 
@@ -99,3 +118,7 @@ SSH 执行 apply 时应保留 SSH_CONNECTION 环境（如需 sudo，可通过允
 ## 业务系统只读 API
 
 首次安装随机生成本机实例 256 位 API Key，SSH 菜单13重置，升级保留；通过 `/run/geoward-api/api.sock` 接入。无 TCP 监听和 Web 管理权限。详见 [接入手册与三种后端示例](integration-api.md)。
+
+Web 管理代理应用/确认防火墙前需要系统自带的 `ss`（iproute2）核实真实 SSH 会话；若精简系统缺少该工具，界卫将拒绝此类 Web 操作，并提示通过 SSH CLI 管理，不会绕过安全确认。
+
+SSH 菜单 18/19 支持地域源状态及官方下载；命令 `sudo geowardctl geo-status`、`sudo geowardctl geo-download`。下载仅由专用 geoward-ui 用户操作固定目录，无任意网址参数。国家筛选接受源库名称或 ISO 代码（如 JP），海外省市采用源库原名。

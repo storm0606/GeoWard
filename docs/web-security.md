@@ -37,6 +37,7 @@ geoward-waf --upstream http://127.0.0.1:8080 --mode observe --body-limit 1048576
 ```
 
 - 官方 CRS 规则全量加载，正常请求转发；block 模式命中阻断规则后不访问源站，源站自身 403 不误作 WAF 拒绝。默认关闭响应体检测与原始审计日志，保留规则 ID 和固定类别，避免访问凭证落盘。默认完整请求体上限 1 MiB，并发 4；超限/压缩输入/升级请求拒绝，不允许部分正文绕过。照片上传、WebSocket、流式大请求等功能必须逐站点测试，未通过勿路由至增强模式。
+- 体积与并发必须同时满足组合预算：请求体上限 × 并发数 ≤ 16 MiB。例如源站允许 5 MiB 的完整 HTTP 请求体时，并发最多 3，不能填写 4。Web 表单即时显示预算并在按钮旁反馈保存结果；保存只写入配置，不代表 WAF 已启动或真实流量已切换。
 - 默认不信任外部转发头。如果通过本机可信前置反代，必须先让前置反代覆盖 X-Real-IP，再显式启用 --trusted-proxy；后端转发头由界卫重新生成。回环代理也不应暴露给不可信本机用户；不得使用用户可控的源站 URL。
 - `--log-file` 必须预创建普通文件，增强进程每条安全结构化事件重新打开 append（避免 rename 后继续写旧文件）。指定具备访问权限的普通用户运行，禁止 root。文件建议 0640，属主 geoward-waf，属组 geoward-log；轮换 rename、create、delaycompress。若日志文件不可写/轮换失败，告警 stderr；不可默认为零攻击。服务压力导致提前拒绝的部分非 WAF 请求没有完整检测事件，不能把快照作为精确 HTTP 请求总数。
 - 增强的结构化日志通过轻量采集器的 geoward-waf 格式入库，按 mode 分开；不要同一请求再导入前级访问日志并相加。响应体检测、压缩请求、WebSocket、流式和大文件不是此版本支持范围。对上传类源站，不能直接套用默认请求体限制。
@@ -48,7 +49,7 @@ deploy/systemd 中提供可选模板。所有 unit 仅在管理员明确确认�
 1. 既有 geoward-log / geoward-stats 分离用户、私有数据库及快照目录按 docs/operations.md 创建。
 2. 将指定日志实例配置放在 root 私有 /etc/geoward-web/logs/<source>.env，例如 examples/weblog/log.env.example；给 geoward-log 对该普通日志及轮换文件的最小读权限，勿给 Web 用户直接数据库或日志权限。启用自己的 geoward-web-collect@<source>.timer 与 geoward-web-snapshot.timer。多源出现 SQLite 采集锁冲突，下个轮次重试，仍要监控滞后。
 3. 仅选增强目标机器，创建 geoward-waf 普通用户和私有日志目录、预创建 access.jsonl，按上述配置组。/etc/geoward-web/waf.env 由管理员明确填写，先 check，再本机启动观察。不得让 Docker/反代/业务入口自动改向。
-4. 把增强实际 JSON 日志作为另一独立 geoward-web-collect@ 实例，format=geoward-waf。当前 Web 不持有启动/停止这些服务的权限，控制台显示来源分布而非未经核验的运行状态。
+4. 把增强实际 JSON 日志作为另一独立 geoward-web-collect@ 实例，format=geoward-waf。自 0.1.8-dev，管理员可通过独立受限管理代理配置和启停已明确选择的日志实例、可选增强 WAF；状态从实际服务读取。配置变更不增加采集用户对任意文件的读取权限，WAF 停止或改变运行配置前必须明确核验业务已经安全切回原站。
 5. 若增强出现误报/资源问题，先将前置反代切回原源站，测试恢复，再停止增强；整机地域防护不受影响。
 
 ## 安全控制台 UI

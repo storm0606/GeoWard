@@ -3,7 +3,9 @@ package firewall
 import (
 	"context"
 	"errors"
+	"geoward/internal/access"
 	"io"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -292,5 +294,85 @@ func TestExpirationTimerRetriesLockContention(t *testing.T) {
 	unlock()
 	if e = m.Rollback(ctx, true); e != nil || f.table != "" {
 		t.Fatalf("下一轮独立回滚未撤销已过期规则: %v", e)
+	}
+}
+
+func TestObserveKeepsOnlyConfirmedPanel(t *testing.T) {
+	ctx := context.Background()
+	m, f, now := newFake(t)
+	old := access.State{Mode: "allow", Regions: []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24")}, Blocked: []netip.Prefix{netip.MustParsePrefix("192.0.2.99/32")}}
+	next := access.State{Mode: "observe", Regions: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}}
+	// 首次观察没有先确认过的规则，绝不自动公开面板。
+	first, e := m.ApplyAccess(ctx, r1, next, time.Minute)
+	if e != nil || first.AfterAccess.Panel != nil {
+		t.Fatal(e)
+	}
+	if e = m.Rollback(ctx, false); e != nil {
+		t.Fatal(e)
+	}
+	p, e := m.ApplyAccess(ctx, r1, old, time.Minute)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = m.Confirm(ctx, p.Token); e != nil {
+		t.Fatal(e)
+	}
+	p, e = m.ApplyAccess(ctx, r2, next, time.Minute)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if p.AfterAccess.Mode != "observe" || p.AfterAccess.PanelMode() != "allow" {
+		t.Fatal(p.AfterAccess)
+	}
+	if !p.AfterAccess.Allows(netip.MustParseAddr("192.0.2.10")) || p.AfterAccess.Allows(netip.MustParseAddr("203.0.113.2")) || p.AfterAccess.Allows(netip.MustParseAddr("192.0.2.99")) {
+		t.Fatal("继承范围改变")
+	}
+	status, e := m.Describe(ctx)
+	if e != nil || status.Mode != "observe" || !status.Pending {
+		t.Fatal(status, e)
+	}
+	*now = now.Add(2 * time.Minute)
+	if e = m.Rollback(ctx, true); e != nil || f.table != r1 {
+		t.Fatal(e)
+	}
+	status, e = m.Describe(ctx)
+	if e != nil || status.Mode != "allow" || status.Pending {
+		t.Fatal(status, e)
+	}
+	p, e = m.ApplyAccess(ctx, r2, next, time.Minute)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = m.Confirm(ctx, p.Token); e != nil {
+		t.Fatal(e)
+	}
+	f.table = ""
+	if e = m.Restore(ctx); e != nil {
+		t.Fatal(e)
+	}
+	s, e := m.confirmedAccess()
+	if e != nil || s.PanelMode() != "allow" || s.Mode != "observe" {
+		t.Fatal(s, e)
+	}
+	p, e = m.ApplyAccess(ctx, r1, next, time.Minute)
+	if e != nil || p.AfterAccess.PanelMode() != "allow" {
+		t.Fatal(e)
+	}
+	if e = m.Confirm(ctx, p.Token); e != nil {
+		t.Fatal(e)
+	}
+	// 观察之后明确应用新的地域限制，门禁只随新的确认策略。
+	other := access.State{Mode: "deny", Regions: next.Regions}
+	p, e = m.ApplyAccess(ctx, r2, other, time.Minute)
+	if e != nil || p.AfterAccess.Panel != nil || p.AfterAccess.PanelMode() != "deny" {
+		t.Fatal(e)
+	}
+	if e = m.Confirm(ctx, p.Token); e != nil {
+		t.Fatal(e)
+	}
+	// 不能将 arbitrary panel policy 传给根管理器。
+	next.Panel = &access.PanelPolicy{Mode: "allow", Regions: next.Regions}
+	if _, e = m.ApplyAccess(ctx, r1, next, time.Minute); e == nil {
+		t.Fatal("接受外部面板门禁")
 	}
 }

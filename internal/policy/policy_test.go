@@ -68,3 +68,22 @@ func TestDecodeRejectUnknownTrailing(t *testing.T) {
 		}
 	}
 }
+
+func TestObserveBasisNoDrop(t *testing.T) {
+	c := testConfig()
+	c.Mode = "observe"
+	c.ObserveBasis = "allow"
+	a, e := c.Render()
+	if e != nil || strings.Contains(a, " drop") || !strings.Contains(a, "ip saddr @region4 return") || !strings.Contains(a, "GeoWard observe_geo") || !strings.Contains(a, "counter name geo_matches return") {
+		t.Fatal(a, e)
+	}
+	c.ObserveBasis = "deny"
+	b, e := c.Render()
+	if e != nil || strings.Contains(b, " drop") || !strings.Contains(b, "ip saddr @region4 counter name geo_matches return") {
+		t.Fatal(b, e)
+	}
+	c.Mode = "allow"
+	if c.Validate() == nil {
+		t.Fatal("非观察模式不允许观察依据")
+	}
+}

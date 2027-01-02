@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"geoward/internal/access"
+	"geoward/internal/logreset"
 	"geoward/internal/policy"
 )
 
@@ -132,6 +133,7 @@ func (a *API) Handler() http.Handler {
 				data := map[string]any{"api_version": "v1", "version": a.opts.Version, "transport": "unix_socket", "policy_available": e == nil, "mode": "unknown"}
 				if e == nil {
 					data["mode"] = p.State.Mode
+					data["panel_mode"] = p.State.PanelMode()
 					data["valid_until"] = p.ValidUntil
 				}
 				reply(w, 200, data)
@@ -143,6 +145,10 @@ func (a *API) Handler() http.Handler {
 			}
 			reply(w, 200, map[string]any{"state": p.State, "valid_until": p.ValidUntil, "source": "root_published_actual_policy", "trusted_management_ips_included": false})
 		case "/api/v1/overview":
+			if logreset.Pending(a.opts.NetworkDB) || logreset.Pending(a.opts.WebDB) {
+				fail(w, 503, "reset_in_progress", "检测记录正在清空或待完成")
+				return
+			}
 			if e := only(q, "days"); e != nil {
 				fail(w, 400, "invalid_query", e.Error())
 				return
@@ -154,6 +160,10 @@ func (a *API) Handler() http.Handler {
 			}
 			reply(w, 200, map[string]any{"days": days, "network": a.overview("network", days), "web": a.overview("web", days)})
 		case "/api/v1/events", "/api/v1/web/events":
+			if logreset.Pending(a.opts.NetworkDB) || logreset.Pending(a.opts.WebDB) {
+				fail(w, 503, "reset_in_progress", "检测记录正在清空或待完成")
+				return
+			}
 			select {
 			case a.heavy <- struct{}{}:
 				defer func() { <-a.heavy }()
@@ -196,6 +206,7 @@ func (a *API) Handler() http.Handler {
 				if p, e := access.ReadPublished(a.opts.AccessFile, a.now()); e == nil {
 					val["policy_available"] = true
 					val["mode"] = p.State.Mode
+					val["panel_mode"] = p.State.PanelMode()
 					val["panel_region_allowed"] = p.State.Allows(ip)
 				}
 				location, state := a.lookup.Lookup(ip)
@@ -260,10 +271,10 @@ func readSnapshot(path string) (map[string]json.RawMessage, error) {
 }
 func (a *API) overview(kind string, days int) map[string]any {
 	file := strconv.Itoa(days) + ".json"
-	keys := []string{"since", "until", "sampled", "reasons", "ports", "ip_top_recent_details", "note"}
+	keys := []string{"since", "until", "reset_at", "sampled", "reasons", "ports", "ip_top_recent_details", "note"}
 	if kind == "web" {
 		file = "web-" + file
-		keys = []string{"since", "until", "ip_hour_since", "ip_hour_until", "totals", "categories", "ip_top", "invalid", "note"}
+		keys = []string{"since", "until", "reset_at", "ip_hour_since", "ip_hour_until", "totals", "categories", "ip_top", "invalid", "note"}
 	}
 	v, e := readSnapshot(filepath.Join(a.opts.StatsDir, file))
 	if e != nil {

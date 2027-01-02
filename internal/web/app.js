@@ -4,16 +4,20 @@ const navNames={overview:'安全总览',geo:'地域防护',ports:'端口与协�
 const categoryNames={'sensitive-file':'敏感文件探测','scanner':'扫描探测','path-traversal':'路径遍历','xss':'XSS 线索','sql-injection':'SQL 注入线索','command-injection':'命令注入线索','request-abuse':'认证失败/异常访问','protocol-anomaly':'协议异常','web-attack':'Web 攻击'};
 const outcomeNames={passed:'未命中规则',observed:'日志线索',blocked:'界卫实际拦截',upstream_error:'源站错误',rejected:'请求限制'};
 function outcomeText(x){return x.mode==='enhanced'&&x.outcome==='observed'?'观察命中／已转发':(outcomeNames[x.outcome]||x.outcome)}
+let logsResetBusy=false,logsResetTimer=null,logsResetPrevious=null,logsResetPolls=0;
 let days='1',webMode='all',netData=null,webData=null,statsRequest=0;
+let ruleBusy=false;
 let draftInterfaces=[],interfaceEdited=false,controlState=null,ipLocations={},geoPoll=null,pendingToken='',panelCurrent='local';
 const num=v=>typeof v==='number'?v.toLocaleString('zh-CN'):'—';
 function page(id){document.querySelectorAll('.page').forEach(p=>p.classList.toggle('active',p.id===id));document.querySelectorAll('[data-page]').forEach(b=>{if(b.dataset.page===id)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current')});$('currentPage').textContent=navNames[id]}
 document.querySelectorAll('[data-page]').forEach(b=>b.onclick=()=>page(b.dataset.page));
 document.querySelectorAll('[data-goto]').forEach(b=>b.onclick=()=>page(b.dataset.goto));
-function config(){const hostWide=$('host_wide').checked;return {host_wide:!!hostWide,mode:$('mode').value,interfaces:Array.from($('interfaces').selectedOptions||[],o=>o.value),regions:split('regions',/\r?\n/),trusted:split('trusted',/\r?\n/),blocked:split('blocked',/\r?\n/),tcp:hostWide?[]:split('tcp',','),udp:hostWide?[]:split('udp',','),proxy_tcp:split('proxy_tcp',','),proxy_udp:split('proxy_udp',','),log_rate:Number($('log_rate').value)}}
+function config(){const hostWide=$('host_wide').checked;return {host_wide:!!hostWide,mode:$('mode').value,...($('mode').value==='observe'?{observe_basis:$('observeBasis').value||'deny'}:{}),interfaces:Array.from($('interfaces').selectedOptions||[],o=>o.value),regions:split('regions',/\r?\n/),trusted:split('trusted',/\r?\n/),blocked:split('blocked',/\r?\n/),tcp:hostWide?[]:split('tcp',','),udp:hostWide?[]:split('udp',','),proxy_tcp:split('proxy_tcp',','),proxy_udp:split('proxy_udp',','),log_rate:Number($('log_rate').value)}}
 function hostWideFields(){$('tcp').disabled=$('udp').disabled=!!$('host_wide').checked}
 $('host_wide').onchange=hostWideFields;
-function fill(c){$('host_wide').checked=!!c.host_wide;hostWideFields();for(const k of ['mode','log_rate'])$(k).value=c[k];draftInterfaces=c.interfaces||[];interfaceEdited=true;for(const k of ['tcp','udp','proxy_tcp','proxy_udp'])$(k).value=(c[k]||[]).join(',');for(const k of ['regions','trusted','blocked'])$(k).value=(c[k]||[]).join('\n')}
+function updateObserveFields(){$('observeBasisBox').hidden=$('mode').value!=='observe';updateDraftModeNote()}
+$('mode').onchange=()=>{if($('mode').value==='observe'&&['allow','deny'].includes(controlState?.mode))$('observeBasis').value=controlState.mode;updateObserveFields()};
+function fill(c){$('host_wide').checked=!!c.host_wide;hostWideFields();for(const k of ['mode','log_rate'])$(k).value=c[k];$('observeBasis').value=c.observe_basis||'deny';updateObserveFields();draftInterfaces=c.interfaces||[];interfaceEdited=true;for(const k of ['tcp','udp','proxy_tcp','proxy_udp'])$(k).value=(c[k]||[]).join(',');for(const k of ['regions','trusted','blocked'])$(k).value=(c[k]||[]).join('\n')}
 async function api(url,method='GET',data){const r=await fetch(new URL(url.replace(/^\//,''),location.href),{method,credentials:'same-origin',headers:{'X-GeoWard-Request':'1','Content-Type':'application/json'},...(data?{body:JSON.stringify(data)}:{})});if(r.status===401){location.replace(location.pathname)}if(!r.ok){let e=Error((await r.text()).trim());e.status=r.status;throw e}return r.json()}
 function message(s){$('status').textContent=s;$('toast').textContent=s}
 async function run(fn){try{message('处理中…');const result=await fn();message(typeof result==='string'?result:'完成')}catch(e){message(e.message);if(e.status===401)location.replace(location.pathname)}}
@@ -23,8 +27,9 @@ function table(id,head,rows){const el=$(id);if(!rows.length){empty(el,'暂无记
 function groupedCategories(rows){const grouped=new Map();for(const x of rows){const key=x.category;grouped.set(key,(grouped.get(key)||0)+x.count)}return Array.from(grouped,([category,count])=>({label:categoryNames[category]||category,count})).sort((a,b)=>b.count-a.count)}
 function fmt(t){if(!t)return '—';const x=new Date(typeof t==='number'?t*1000:t);return isNaN(x)?'—':x.toLocaleString('zh-CN',{hour12:false})}
 function render(){const n=netData,w=webData;
+ $('lastLogsReset').textContent='上次清空：'+fmt(n?.reset_at||w?.reset_at);
  $('netTotal').textContent=num(n?.sampled);
- $('stateText').textContent=w?.note?.startsWith('【合成演示数据')?'演示数据 · 非生产状态':controlState?(controlState.pending?'规则待确认':controlState.active?'防护表已加载':'防护未启用'):'管理状态未读取';$('toast').dataset.demo=w?.note?.startsWith('【合成演示数据')?'true':'false';
+ $('stateText').textContent=w?.note?.startsWith('【合成演示数据')?'演示数据 · 非生产状态':controlState?(controlState.pending?'规则待确认':controlState.mode==='observe'?'观察（不拦截）':controlState.mode==='unknown'?'模式未核实':controlState.active?'防护表已加载':'防护未启用'):'管理状态未读取';$('toast').dataset.demo=w?.note?.startsWith('【合成演示数据')?'true':'false';
  let totals=w?.totals||[];let sum=(k)=>totals.filter(x=>!k||x.outcome===k).reduce((s,x)=>s+x.count,0);
  $('webTotal').textContent=w?num(sum()):'—';$('webObserved').textContent=w?num(sum('observed')):'—';$('webBlocked').textContent=w?num(sum('blocked')):'—';
  $('lightState').textContent=totals.some(x=>x.mode==='light')?'有采样数据':'未获取数据';$('enhancedState').textContent=totals.some(x=>x.mode==='enhanced')?'有采样数据':'未获取数据';
@@ -39,6 +44,7 @@ function render(){const n=netData,w=webData;
  $('webCoverage').textContent=w?'快照：'+fmt(w.generated)+'；'+(w.note||''):'Web 采集与增强模式尚无可用统计快照。'
 }
 async function refresh(){
+ if(logsResetBusy)return;
  const request=++statsRequest;
  const results=await Promise.allSettled([api('/api/stats?days='+days),api('/api/web-stats?days='+days)]);
  if(request!==statsRequest)return;
@@ -58,7 +64,7 @@ document.querySelectorAll('[data-days]').forEach(b=>b.onclick=()=>{
  refresh();
 });
 document.querySelectorAll('[data-webmode]').forEach(b=>b.onclick=()=>{webMode=b.dataset.webmode;document.querySelectorAll('[data-webmode]').forEach(x=>x.classList.toggle('selected',x.dataset.webmode===webMode));render()});
-async function loadAdmin(){const user=await api('/api/session');$('adminName').value=user.username;$('dbipCredit').hidden=user.geo_format!=='dbip';try{fill(await api('/api/draft'))}catch(e){if(e.status!==404)throw e}$('entryCurrent').value=(await api('/api/entry')).path;await Promise.allSettled([loadInterfaces(),loadGeo()]);await loadRule();await loadModules();await loadPanel();await refresh()}
+async function loadAdmin(){const user=await api('/api/session');$('adminName').value=user.username;$('dbipCredit').hidden=user.geo_format!=='dbip';try{fill(await api('/api/draft'))}catch(e){if(e.status!==404)throw e}$('entryCurrent').value=(await api('/api/entry')).path;await Promise.allSettled([loadInterfaces(),loadGeo()]);await loadRule();await loadModules();await loadPanel();await loadLogsResetStatus();await refresh()}
 $('connect').onclick=()=>run(async()=>{await api('/api/logout','POST',{});location.replace(location.pathname)});
 $('refreshAdmin').onclick=()=>run(loadAdmin);
 window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
@@ -127,36 +133,100 @@ $('lookupButton').onclick=()=>run(async()=>{const ip=$('lookupIP').value.trim();
 
 // 所有特权操作统一走本机受限管理服务。根服务还会独立校验策略、权限和待确认窗口。
 async function control(action,fields={}){const r=await api('/api/control','POST',{action,...fields});if(r.ok===false)throw Error(r.message||'操作失败');return r}
+function logsResetFeedback(message,kind=''){$('logsResetFeedback').textContent=message;$('logsResetFeedback').dataset.kind=kind}
+function scheduleLogsReset(){if(logsResetTimer!==null)clearTimeout(logsResetTimer);logsResetTimer=setTimeout(loadLogsResetStatus,1500)}
+async function loadLogsResetStatus(){
+ try{
+  const s=(await control('logs-reset-status')).data||{};
+  $('logsResetState').textContent=!s.available?'不可用':s.state==='running'?'清空中':s.state==='failed'?'失败':s.state==='complete'?'已完成':'就绪';
+  if(!s.available){logsResetBusy=false;$('logsReset').disabled=true;if(logsResetPrevious!==null)logsResetFeedback('清空服务不可用，请通过 SSH 核对。','error');return}
+  if(s.state==='running'||(s.state!=='failed'&&logsResetPrevious!==null&&String(s.run_id||'')===logsResetPrevious)){
+   logsResetBusy=true;$('logsReset').disabled=true;
+   ++statsRequest;netData=null;webData=null;ipLocations={};render();
+   logsResetFeedback('正在清空并重建统计，请稍候。');
+   if(++logsResetPolls<150)scheduleLogsReset();else{logsResetFeedback('清空耗时较长，请刷新查看运行状态。','error');}
+   return;
+  }
+  const wasBusy=logsResetBusy;
+  logsResetBusy=false;logsResetPrevious=null;logsResetPolls=0;$('logsReset').disabled=false;
+  if(s.state==='failed')logsResetFeedback('清空未完成，请检查服务后重试；不会显示为成功。','error');
+  else if(s.state==='complete'&&wasBusy)logsResetFeedback('已清空检测记录，新事件将重新开始统计。','success');
+  if(wasBusy)await refresh();
+ }catch(e){$('logsResetState').textContent='未读取';$('logsReset').disabled=true;logsResetFeedback('无法读取清空状态：'+e.message,'error');if(logsResetBusy&&++logsResetPolls<150)scheduleLogsReset();}
+}
+$('logsReset').onclick=async()=>{
+ if(logsResetBusy)return;
+ if(!window.confirm('确认清空所有界卫检测记录和统计？此操作不可撤销；原始系统及业务日志、防护配置不受影响。'))return;
+ logsResetBusy=true;logsResetPolls=0;$('logsReset').disabled=true;logsResetFeedback('正在提交清空请求…');
+ try{
+  const r=await control('logs-reset',{params:{confirm:'CLEAR_DETECTION_RECORDS'}});
+  logsResetPrevious=String(r.data?.previous_run_id||'');
+  ++statsRequest;netData=null;webData=null;ipLocations={};render();scheduleLogsReset();
+ }catch(e){logsResetBusy=false;logsResetFeedback(e.message,'error');await loadLogsResetStatus()}
+};
+const modeLabel={allow:'地域白名单（拦截）',deny:'地域黑名单（拦截）',observe:'观察（不拦截）',closed:'关闭',unknown:'未核实'};
+function updateDraftModeNote(){
+ const actual=controlState?.mode;
+ $('draftModeNote').textContent=actual&&actual!=='unknown'&&actual!==$('mode').value?'草稿模式与实际规则不同；应用并确认后才生效。':'';
+}
+function updateRuleButtons(){
+ const pending=!!controlState?.pending;
+ document.querySelectorAll('[data-apply]').forEach(b=>b.disabled=ruleBusy||pending);
+ $('disableRule').disabled=ruleBusy||pending;
+ $('confirmRule').disabled=ruleBusy||!pending||!pendingToken;
+ $('rollbackRule').disabled=ruleBusy||!pending;
+}
+function ruleFeedback(text,kind=''){document.querySelectorAll('[data-rule-feedback]').forEach(el=>{el.textContent=text;el.dataset.kind=kind})}
+async function ruleAction(fn){
+ if(ruleBusy)return;
+ ruleBusy=true;updateRuleButtons();ruleFeedback('正在处理…');message('处理中…');
+ try{
+  const text=await fn();ruleFeedback(text||'完成','success');message(text||'完成');
+ }catch(e){
+  const text='未完成：'+e.message;ruleFeedback(text,'error');message(text);
+  await loadRule();
+ }finally{ruleBusy=false;updateRuleButtons()}
+}
 function updateRule(r){
  controlState=r;
  $('controlAvailability').textContent='管理服务已连接';
- $('protectionState').textContent=$('activeState').textContent=r.pending?'待确认':r.active?'规则已加载':'未启用';
+ const label=modeLabel[r.mode]||(r.active?'已加载，模式未核实':'未启用');
+ $('protectionState').textContent=$('activeState').textContent=r.pending?'待确认 · '+label:label;
+ $('actualMode').textContent='整机实际模式：'+label;
+ $('panelGateMode').textContent='管理面板地域门禁：'+(modeLabel[r.panel_mode]||'未核实')+(r.mode==='observe'&&['allow','deny'].includes(r.panel_mode)?'（沿用已确认限制）':'');
  $('activeRules').textContent=r.status||'无生效规则';
  if(r.token)pendingToken=r.token;if(!r.pending){pendingToken='';$('sshVerified').checked=false}
  $('confirmTokenBox').hidden=!r.pending||!pendingToken;$('confirmToken').value=pendingToken;
  $('pendingState').textContent=r.pending?'待确认至 '+fmt(r.expires)+'。如无法连接，请等待独立自动回滚。':'无待确认操作';
- $('confirmRule').disabled=!r.pending||!pendingToken;$('rollbackRule').disabled=!r.pending;
- document.querySelectorAll('[data-apply]').forEach(b=>b.disabled=!!r.pending);$('disableRule').disabled=!!r.pending;
- $('ruleNotice').textContent=r.pending?'规则已临时生效，请先验证第二条独立 SSH 连接和业务，再确认。':'应用后必须在确认窗口内验证第二条 SSH 连接及业务，否则自动回滚。';
+ updateRuleButtons();updateDraftModeNote();
+ $('ruleNotice').textContent=r.pending?'规则已临时生效，请先验证第二条独立 SSH 连接和业务，再确认。':'应用后必须在确认窗口内验证第二条独立 SSH 连接及业务，否则自动回滚。';
  render();
 }
-async function loadRule(){try{updateRule(await control('status'))}catch(e){$('controlAvailability').textContent='管理服务不可用';$('activeState').textContent='未读取';$('pendingState').textContent=e.message;$('protectionState').textContent='未读取'}}
+async function loadRule(){try{updateRule(await control('status'))}catch(e){$('controlAvailability').textContent='管理服务不可用';$('activeState').textContent='未读取';$('pendingState').textContent=e.message;$('protectionState').textContent='未读取';$('actualMode').textContent='整机实际模式：未核实';$('panelGateMode').textContent='管理面板地域门禁：未核实';controlState={...controlState,mode:'unknown',panel_mode:'unknown'};render()}}
 async function applyRule(){
- if(!window.confirm('应用将临时改变界卫网络规则。请确保另一个 SSH 恢复通道可用；超时自动回滚。'))return;
- await run(async()=>{const p=config();if(!p.interfaces.length)throw Error('请先选择服务器实际网卡');await control('check',{policy:p});const res=await control('apply',{policy:p,ttl_seconds:Number($('confirmTTL').value)});if(res.token)pendingToken=res.token;updateRule({...res,pending:true});page('geo');await loadRule();return res.message||'规则已临时生效，等待确认'});
+ if(ruleBusy)return;
+ if(!window.confirm('应用将临时改变界卫网络规则。请保持真实 SSH 管理会话并将其来源纳入可信清单；随后验证第二条独立 SSH 连接。超时自动回滚。'))return;
+ await ruleAction(async()=>{
+  const p=config();if(!p.interfaces.length)throw Error('请先选择服务器实际网卡');
+  await control('check',{policy:p});
+  // 持久化用户明确拟应用的草稿，独立显示当前实际状态。刷新不再丢掉选择。
+  await api('/api/draft','PUT',p);
+  const res=await control('apply',{policy:p,ttl_seconds:Number($('confirmTTL').value)});
+  if(res.token)pendingToken=res.token;updateRule({...res,pending:true});
+  page('geo');await loadRule();return res.message||'规则已临时生效，等待确认';
+ });
 }
 document.querySelectorAll('[data-apply]').forEach(b=>b.onclick=applyRule);
-$('confirmRule').onclick=()=>run(async()=>{if(!$('sshVerified').checked)throw Error('请先通过独立 SSH 连接验证业务');if(!pendingToken)throw Error('待确认令牌不可用，可在 SSH 终端确认');const res=await control('confirm',{token:pendingToken,ssh_verified:true});await loadRule();return res.message||'规则已确认'});
-$('rollbackRule').onclick=()=>{if(window.confirm('撤销正在等待确认的规则？'))run(async()=>{await control('rollback');await loadRule();return '已撤销待确认变更'})};
-$('disableRule').onclick=()=>{if(window.confirm('暂时停用界卫自己的地域防护？不会修改其他防火墙表。'))run(async()=>{const res=await control('disable',{ttl_seconds:Number($('confirmTTL').value)});if(res.token)pendingToken=res.token;updateRule({...res,pending:true});await loadRule();return '待确认停用操作'})};
+$('confirmRule').onclick=()=>ruleAction(async()=>{if(!$('sshVerified').checked)throw Error('请先通过第二条独立 SSH 连接验证业务');if(!pendingToken)throw Error('待确认令牌不可用，可在 SSH 终端确认');const res=await control('confirm',{token:pendingToken,ssh_verified:true});await loadRule();return res.message||'规则已确认'});
+$('rollbackRule').onclick=()=>{if(window.confirm('撤销正在等待确认的规则？'))ruleAction(async()=>{await control('rollback');await loadRule();return '已撤销待确认变更；草稿仍保留'});};
+$('disableRule').onclick=()=>{if(window.confirm('暂时停用界卫自己的地域防护？公网管理面板将关闭，不会修改其他防火墙表。'))ruleAction(async()=>{const res=await control('disable',{ttl_seconds:Number($('confirmTTL').value)});if(res.token)pendingToken=res.token;updateRule({...res,pending:true});await loadRule();return '待确认停用操作'});};
 $('refreshRule').onclick=()=>run(loadRule);
-$('addSSHPeers').onclick=()=>run(async()=>{const r=await control('ssh-peers');const ips=(r.data?.ips||[]);if(!ips.length)throw Error('当前未发现实际 SSH 连接，请建立 SSH 管理通道后重试');const entries=ips.map(ip=>ip.includes(':')?ip+'/128':ip+'/32');$('trusted').value=[...new Set([...split('trusted',/\r?\n/),...entries])].join('\n');$('sshPeersNote').textContent='已加入 '+entries.length+' 个实际 SSH 来源，尚未应用。';return '管理来源已加入草稿'});
-
+$('addSSHPeers').onclick=()=>ruleAction(async()=>{const r=await control('ssh-peers');const ips=(r.data?.ips||[]);if(!ips.length)throw Error('当前未发现实际 SSH 连接，请建立 SSH 管理通道后重试');const entries=ips.map(ip=>ip.includes(':')?ip+'/128':ip+'/32');$('trusted').value=[...new Set([...split('trusted',/\r?\n/),...entries])].join('\n');$('sshPeersNote').textContent='已加入 '+entries.length+' 个实际 SSH 来源，尚未应用。';return '管理来源已加入草稿'});
 function collectorButtons(row){const line=document.createElement('div');line.className='collector-row';const content=document.createElement('span');content.className='collector-label';content.textContent=row.name+(row.format?' · '+row.format:'')+' · '+(row.active?'运行中':row.enabled?'已启用':'已停止');line.append(content);const toolbar=document.createElement('div');toolbar.className='toolbar';for(const [label,action] of [['启动','collector-start'],['停止','collector-stop']]){const b=document.createElement('button');b.className='secondary';b.textContent=label;b.onclick=()=>run(async()=>{await control(action,{params:{name:row.name}});await loadModules();return '日志采集配置已更新'});toolbar.append(b)}line.append(toolbar);return line}
 // WAF 表单在本地校验组合预算，服务端仍独立执行完整的安全校验。
 const WAF_MIB=1048576,WAF_MAX_BUDGET=16*WAF_MIB;
 let wafState=null,wafBusy=false;
-function wafParams(){return {upstream:$('wafUpstream').value.trim(),mode:$('wafMode').value,body_limit:Number($('wafBody').value),concurrency:Number($('wafConcurrency').value),trusted_proxy:$('wafProxy').checked,routed_away:$('wafAway').checked}}
+function wafParams(){return {upstream:$('wafUpstream').value.trim(),mode:$('wafMode').value,body_limit:Number($('wafBody').value),concurrency:Number($('wafConcurrency').value),jpeg_upload_paths:$('wafJPEGPaths').value.trim(),trusted_proxy:$('wafProxy').checked,routed_away:$('wafAway').checked}}
 function wafBudget(c){
  if(!Number.isInteger(c.body_limit)||c.body_limit<65536||c.body_limit>WAF_MAX_BUDGET||!Number.isInteger(c.concurrency)||c.concurrency<1||c.concurrency>32)return '请求体上限须为 64 KiB–16 MiB，并发须为 1–32 的整数。';
  if(c.body_limit*c.concurrency>WAF_MAX_BUDGET)return '请求体上限 × 并发超过 16 MiB；当前请求体最多允许 '+Math.floor(WAF_MAX_BUDGET/c.body_limit)+' 并发。';
@@ -172,7 +242,7 @@ async function loadModules(){
   const c=r.waf_config||{};if(c.upstream)$('wafUpstream').value=c.upstream;
   if(c.body_limit)$('wafBody').value=c.body_limit;
   if(c.concurrency)$('wafConcurrency').value=c.concurrency;
-  $('wafProxy').checked=!!c.trusted_proxy;$('wafAway').checked=false;showWAFBudget();
+  $('wafJPEGPaths').value=c.jpeg_upload_paths||'';$('wafProxy').checked=!!c.trusted_proxy;$('wafAway').checked=false;showWAFBudget();
   const list=$('collectorList');list.replaceChildren();if(!(r.collectors||[]).length)list.textContent='未配置日志实例';else for(const row of r.collectors)list.append(collectorButtons(row));
   wafButtons();return true;
  }catch(e){wafState=null;wafButtons();$('wafStatus').textContent='未读取';$('collectorList').textContent=e.message;wafFeedback('读取配置失败：'+e.message,'error');return false;}
@@ -186,7 +256,7 @@ async function wafAction(action,params,success){
 }
 $('wafBody').oninput=$('wafConcurrency').oninput=showWAFBudget;
 $('refreshModules').onclick=()=>run(async()=>{if(!await loadModules())throw Error('读取配置失败，请查看模块提示');return '模块配置已刷新'});
-$('wafSave').onclick=()=>{const params=wafParams(),error=showWAFBudget();if(error){wafFeedback('未保存：'+error,'error');return}if(!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(params.upstream)||Number(params.upstream.split(':').at(-1))>65535){wafFeedback('未保存：请填写明确的本机 HTTP 源站端口。','error');return}return wafAction('waf-configure',params,'增强防护配置已保存。')};
+$('wafSave').onclick=()=>{const params=wafParams(),error=showWAFBudget();if(params.jpeg_upload_paths){const paths=params.jpeg_upload_paths.split(',');if(paths.length>8||new Set(paths).size!==paths.length||paths.some(p=>p.length>200||!/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(p))){wafFeedback('未保存：请填写最多 8 条不重复的规范 JPEG 上传路径，以逗号分隔。','error');return}}if(error){wafFeedback('未保存：'+error,'error');return}if(!/^http:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/.test(params.upstream)||Number(params.upstream.split(':').at(-1))>65535){wafFeedback('未保存：请填写明确的本机 HTTP 源站端口。','error');return}return wafAction('waf-configure',params,'增强防护配置已保存。')};
 $('wafStart').onclick=()=>wafAction('waf-start',{},'增强防护已启动。');
 $('wafStop').onclick=()=>{if(!$('wafAway').checked){wafFeedback('请先将业务安全切回源站并确认。','error');return}return wafAction('waf-stop',{routed_away:true},'增强防护已停止。')};
 $('collectorSave').onclick=()=>run(async()=>{await control('collector-configure',{params:{name:$('collectorName').value.trim(),log_path:$('collectorPath').value.trim(),format:$('collectorFormat').value}});await loadModules();return '日志实例配置已保存'});

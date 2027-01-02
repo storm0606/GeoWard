@@ -4,8 +4,9 @@ After=network.target
 [Service]
 User=geoward-waf
 Group=geoward-waf
+Environment=JPEG_UPLOAD_PATHS=
 EnvironmentFile=/etc/geoward-web/waf.env
-ExecStart=/usr/local/bin/geoward-waf --listen 127.0.0.1:8790 --upstream ${UPSTREAM} --mode ${MODE} --body-limit ${BODY_LIMIT} --concurrency ${CONCURRENCY} --trusted-proxy=${TRUSTED_PROXY} --log-file /var/lib/geoward-waf/access.jsonl
+ExecStart=/usr/local/bin/geoward-waf --listen 127.0.0.1:8790 --upstream ${UPSTREAM} --mode ${MODE} --body-limit ${BODY_LIMIT} --concurrency ${CONCURRENCY} --trusted-proxy=${TRUSTED_PROXY} --jpeg-upload-paths=${JPEG_UPLOAD_PATHS} --log-file /var/lib/geoward-waf/access.jsonl
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict

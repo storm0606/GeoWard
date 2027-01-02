@@ -189,3 +189,7 @@ func geoStatus(ctx context.Context)(json.RawMessage,error){
 **当前只提供界卫 API 与接入示例，不会自行修改业务服务、服务器或防火墙。**
 
 0.1.10-dev 新增 `host_wide` 生效策略字段，表示本机及 DNAT 发布入站所有协议。网络样本支持 ICMP、ICMPV6、OTHER；非端口协议用 port=0、source_port=0 表示不适用（不是实际 0 端口），聚合与筛选支持 protocol 和 port=0。
+
+检测记录被管理员显式清空时，overview 的 `data.reset_at`（若存在，UTC RFC3339 时间）表示最新检测起点，随后明细和聚合从该时间重新统计。清空执行或失败待完成时，overview/events/web events 返回 HTTP 503 `reset_in_progress`；policy/status/IP 查询保持独立。业务端仍应遵循现有缓存有效期和过期提示，不能将缓存旧计数误作清空失败，不新增写接口。
+
+- status/IP 响应可选 `panel_mode` 为实际管理门禁（allow/deny/closed），`mode` 仍表示整机实际生效模式。policy.state 的 observe 可选 `observe_basis`（allow=监测地域外，deny=监测地域内）和 root 继承的 `panel`（mode、regions、blocked），不得当成整机实际拦截；`panel_region_allowed` 只说明管理门禁，不代表访问其他业务一定允许。首次 observe 无可继承门禁仍关闭。旧消费者忽略增量字段即可。

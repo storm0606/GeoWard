@@ -104,7 +104,9 @@ test('增强 WAF 保存就地反馈，组合超限不发请求，成功、后端
   $('wafConcurrency').oninput();assert.match($('wafBudget').textContent,/最多允许 3 并发/);
   await $('wafSave').onclick();assert.equal(saves,0);assert.match($('wafFeedback').textContent,/未保存/);assert.equal($('wafFeedback').dataset.kind,'error');
   $('wafConcurrency').value='3';$('wafConcurrency').oninput();assert.match($('wafBudget').textContent,/15 \/ 16 MiB/);
+  $('wafJPEGPaths').value='/api/*';await $('wafSave').onclick();assert.equal(saves,0);assert.match($('wafFeedback').textContent,/JPEG 上传路径/);
+  $('wafJPEGPaths').value='/api/image,/api/photo';
   mode='pending';const saving=$('wafSave').onclick();assert.equal($('wafSave').disabled,true);assert.match($('wafFeedback').textContent,/处理中/);await $('wafSave').onclick();assert.equal(saves,1);pending();await saving;
-  assert.equal($('wafStatus').textContent,'已配置');assert.equal($('wafFeedback').dataset.kind,'success');assert.match($('wafFeedback').textContent,/已保存/);assert.equal(starts,0);assert.equal($('wafStart').disabled,false);
+  assert.equal(config.jpeg_upload_paths,'/api/image,/api/photo');assert.equal($('wafJPEGPaths').value,config.jpeg_upload_paths);assert.equal($('wafStatus').textContent,'已配置');assert.equal($('wafFeedback').dataset.kind,'success');assert.match($('wafFeedback').textContent,/已保存/);assert.equal(starts,0);assert.equal($('wafStart').disabled,false);
   mode='reject';await $('wafSave').onclick();assert.equal(saves,2);assert.match($('wafFeedback').textContent,/服务账户配置检查失败/);assert.equal($('wafFeedback').dataset.kind,'error');assert.equal($('wafSave').disabled,false);
 });

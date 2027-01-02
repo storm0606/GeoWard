@@ -657,7 +657,7 @@ func (m *Manager) apply(ctx context.Context, raw []byte, req Request, sourceCert
 	return s, nil
 }
 
-// 公网面板必须建立在已确认、未暂停、实时有效的 allow/deny 地域快照上。
+// 公网面板必须建立在已确认、未暂停、实时有效的面板 allow/deny 门禁上。
 func confirmedGeo() (access.State, error) {
 	bad := errors.New("先通过 SSH 或本地面板应用并确认地域白名单/黑名单，再开启公网 HTTPS")
 	for _, p := range []string{"/var/lib/geoward/pending.json", "/var/lib/geoward/suspended"} {
@@ -669,7 +669,7 @@ func confirmedGeo() (access.State, error) {
 	if e != nil {
 		return access.State{}, bad
 	}
-	if active.State.Mode != "allow" && active.State.Mode != "deny" {
+	if active.State.PanelMode() != "allow" && active.State.PanelMode() != "deny" {
 		return access.State{}, bad
 	}
 	// 对照持久化的已确认策略，防止将短期预览视为已确认状态。

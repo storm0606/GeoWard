@@ -27,10 +27,16 @@ func TestManagementAndSourcesAuthorization(t *testing.T) {
 			t.Fatalf("未登录接口泄露 %s %d", p, w.Code)
 		}
 	}
+	if w := request(h, "POST", base+"/api/control", peer, "", origin, `{"action":"logs-reset","params":{"confirm":"CLEAR_DETECTION_RECORDS"}}`, nil); w.Code != 401 {
+		t.Fatal("匿名清空", w.Code)
+	}
 	if w := request(h, "POST", base+"/api/control", peer, "", origin, `{"action":"status"}`, nil); w.Code != 401 {
 		t.Fatal(w.Code)
 	}
 	c := login(t, h, base, origin, peer, "", pass)
+	if w := request(h, "POST", base+"/api/control", peer, "", "http://evil.test", `{"action":"logs-reset","params":{"confirm":"CLEAR_DETECTION_RECORDS"}}`, c); w.Code != 403 {
+		t.Fatal("跨域清空", w.Code)
+	}
 	if w := request(h, "POST", base+"/api/control", peer, "", "http://evil.test", `{"action":"status"}`, c); w.Code != 403 {
 		t.Fatal(w.Code)
 	}

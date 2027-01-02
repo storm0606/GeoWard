@@ -29,6 +29,7 @@ import (
 	"geoward/internal/geo"
 	"geoward/internal/geosource"
 	"geoward/internal/integration"
+	"geoward/internal/logreset"
 	"geoward/internal/panelconfig"
 	"geoward/internal/policy"
 	"geoward/internal/proxy"
@@ -136,7 +137,7 @@ func parsePanelFlags(f *flag.FlagSet, args []string, public bool) (panelconfig.R
 }
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("用法: geoward version | import | render | check | apply | disable | confirm | rollback | expire | restore | suspend | resume | status | entry | admin | api-key | api-serve | geo-source | control-serve | ssh-peers-helper | panel | stats | collect | snapshot | web-collect | web-snapshot | serve")
+		return errors.New("用法: geoward version | import | render | check | apply | disable | confirm | rollback | expire | restore | suspend | resume | status | entry | admin | api-key | api-serve | geo-source | control-serve | ssh-peers-helper | panel | stats | collect | snapshot | web-collect | web-snapshot | logs-reset | serve")
 	}
 	command := args[0]
 	f := flag.NewFlagSet(command, flag.ContinueOnError)
@@ -283,6 +284,16 @@ func run(ctx context.Context, args []string) error {
 			return e
 		}
 		return emit(result)
+	case "logs-reset":
+		if len(args) != 1 || os.Geteuid() == 0 {
+			return errors.New("清空检测记录只能由专用非特权服务执行，不接受参数")
+		}
+		syscall.Umask(0027)
+		t, e := logreset.ResetAll(ctx, "/var/lib/geoward-log/events.db", "/var/lib/geoward-log/web.db", "/var/lib/geoward-stats")
+		if e != nil {
+			return e
+		}
+		return emit(map[string]any{"reset_at": t, "scope": "detection_records"})
 	case "collect", "snapshot":
 		shared := f.Bool("api-readable", false, "仅用于专用 API 数据只读组的服务")
 		db := f.String("db", "", "专用采集用户的 SQLite 文件")
@@ -300,6 +311,11 @@ func run(ctx context.Context, args []string) error {
 		if *shared {
 			syscall.Umask(0027)
 		}
+		release, e := logreset.Hold(ctx, *db)
+		if e != nil {
+			return e
+		}
+		defer release()
 		d := store.DB{Path: *db}
 		if command == "collect" {
 			n, e := d.Collect(ctx)
@@ -359,6 +375,11 @@ func run(ctx context.Context, args []string) error {
 		if *shared {
 			syscall.Umask(0027)
 		}
+		release, e := logreset.Hold(ctx, *db)
+		if e != nil {
+			return e
+		}
+		defer release()
 		d := weblog.DB{Path: *db}
 		if command == "web-collect" {
 			b, e := d.Collect(ctx, *source, *path, *format, *start, *trust)

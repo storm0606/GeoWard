@@ -17,36 +17,46 @@ import (
 
 const ClosedMode = "closed"
 
+// PanelPolicy 只在整机 observe 时持有上次已确认的管理门禁。
+// 禁止来自草稿或 Web 请求；特权管理器从上一份确认状态派生。
+type PanelPolicy struct {
+	Mode    string         `json:"mode"`
+	Regions []netip.Prefix `json:"regions,omitempty"`
+	Blocked []netip.Prefix `json:"blocked,omitempty"`
+}
+
 type State struct {
-	Mode       string         `json:"mode"`
-	HostWide   bool           `json:"host_wide,omitempty"`
-	Regions    []netip.Prefix `json:"regions,omitempty"`
-	Blocked    []netip.Prefix `json:"blocked,omitempty"`
-	Interfaces []string       `json:"interfaces,omitempty"`
-	TCP        []string       `json:"tcp,omitempty"`
-	UDP        []string       `json:"udp,omitempty"`
-	ProxyTCP   []string       `json:"proxy_tcp,omitempty"`
-	ProxyUDP   []string       `json:"proxy_udp,omitempty"`
+	Mode         string         `json:"mode"`
+	ObserveBasis string         `json:"observe_basis,omitempty"`
+	HostWide     bool           `json:"host_wide,omitempty"`
+	Regions      []netip.Prefix `json:"regions,omitempty"`
+	Blocked      []netip.Prefix `json:"blocked,omitempty"`
+	Interfaces   []string       `json:"interfaces,omitempty"`
+	TCP          []string       `json:"tcp,omitempty"`
+	UDP          []string       `json:"udp,omitempty"`
+	ProxyTCP     []string       `json:"proxy_tcp,omitempty"`
+	ProxyUDP     []string       `json:"proxy_udp,omitempty"`
+	Panel        *PanelPolicy   `json:"panel,omitempty"`
 }
 
 func FromPolicy(c policy.Config) State {
 	// 可信管理 IP 可确保 SSH 应急，但不能绕开面板地域限制。
-	return State{Mode: c.Mode, HostWide: c.HostWide, Regions: c.Regions, Blocked: c.Blocked, Interfaces: c.Interfaces, TCP: c.TCP, UDP: c.UDP, ProxyTCP: c.ProxyTCP, ProxyUDP: c.ProxyUDP}
+	return State{Mode: c.Mode, ObserveBasis: c.ObserveBasis, HostWide: c.HostWide, Regions: c.Regions, Blocked: c.Blocked, Interfaces: c.Interfaces, TCP: c.TCP, UDP: c.UDP, ProxyTCP: c.ProxyTCP, ProxyUDP: c.ProxyUDP}
 }
-func (s State) Validate() error {
-	if s.Mode != "allow" && s.Mode != "deny" && s.Mode != "observe" && s.Mode != ClosedMode {
-		return errors.New("无效面板地域状态")
+func validatePolicy(mode string, regions, blocked []netip.Prefix) error {
+	if mode != "allow" && mode != "deny" && mode != "observe" && mode != ClosedMode {
+		return errors.New("无效地域状态")
 	}
-	if s.Mode == "deny" && len(s.Regions)+len(s.Blocked) == 0 {
+	if mode == "deny" && len(regions)+len(blocked) == 0 {
 		return errors.New("地域黑名单为空")
 	}
-	if s.Mode == "allow" && len(s.Regions) == 0 {
+	if mode == "allow" && len(regions) == 0 {
 		return errors.New("地域白名单为空")
 	}
-	if len(s.Regions)+len(s.Blocked) > policy.MaxPrefixes {
+	if len(regions)+len(blocked) > policy.MaxPrefixes {
 		return errors.New("地域快照过大")
 	}
-	for _, g := range [][]netip.Prefix{s.Regions, s.Blocked} {
+	for _, g := range [][]netip.Prefix{regions, blocked} {
 		for _, p := range g {
 			if !p.IsValid() || p.Bits() == 0 || p.Addr().Is4In6() || p != p.Masked() {
 				return errors.New("无效地域 CIDR")
@@ -55,27 +65,80 @@ func (s State) Validate() error {
 	}
 	return nil
 }
+
+func (s State) Validate() error {
+	if s.ObserveBasis != "" && (s.Mode != "observe" || s.ObserveBasis != "allow" && s.ObserveBasis != "deny") {
+		return errors.New("无效观察依据")
+	}
+	if s.Mode == "observe" && s.ObserveBasis == "allow" && len(s.Regions) == 0 {
+		return errors.New("观察白名单外需要非空地域集合")
+	}
+	if e := validatePolicy(s.Mode, s.Regions, s.Blocked); e != nil {
+		return e
+	}
+	if s.Panel != nil {
+		if s.Mode != "observe" || (s.Panel.Mode != "allow" && s.Panel.Mode != "deny") {
+			return errors.New("独立面板限制只允许观察模式下继承已确认白名单或黑名单")
+		}
+		if e := validatePolicy(s.Panel.Mode, s.Panel.Regions, s.Panel.Blocked); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+// PanelGate 返回当前明确的管理访问策略。旧版 observe、初始 observe、暂停皆关闭。
+func (s State) PanelGate() PanelPolicy {
+	if s.Mode == "allow" || s.Mode == "deny" {
+		return PanelPolicy{s.Mode, s.Regions, s.Blocked}
+	}
+	if s.Mode == "observe" && s.Panel != nil {
+		return *s.Panel
+	}
+	return PanelPolicy{Mode: ClosedMode}
+}
+func (s State) PanelMode() string { return s.PanelGate().Mode }
+
 func (s State) Allows(addr netip.Addr) bool {
-	if !addr.IsValid() || s.Validate() != nil || s.Mode == ClosedMode || s.Mode == "observe" {
+	if !addr.IsValid() || s.Validate() != nil {
+		return false
+	}
+	gate := s.PanelGate()
+	if gate.Mode != "allow" && gate.Mode != "deny" {
 		return false
 	}
 	addr = addr.Unmap()
-	for _, p := range s.Blocked {
+	for _, p := range gate.Blocked {
 		if p.Contains(addr) {
 			return false
 		}
 	}
 	match := false
-	for _, p := range s.Regions {
+	for _, p := range gate.Regions {
 		if p.Contains(addr) {
 			match = true
 			break
 		}
 	}
-	if s.Mode == "allow" {
+	if gate.Mode == "allow" {
 		return match
 	}
 	return !match
+}
+
+// CheckPublication 在应用内核前验证合并后的实际文件能被所有读取器完整解析。
+func CheckPublication(s State) error {
+	if e := s.Validate(); e != nil {
+		return e
+	}
+	b, e := json.Marshal(Published{s, time.Now().UTC()})
+	if e != nil {
+		return e
+	}
+	if len(b) > policy.MaxConfigBytes {
+		return errors.New("整机及独立面板地域快照合计超过 4 MiB")
+	}
+	return nil
 }
 func Decode(data []byte) (State, error) {
 	var s State
@@ -165,6 +228,9 @@ func Publish(path string, s State, until time.Time) error {
 			return e
 		}
 	}
+	if len(b) > policy.MaxConfigBytes {
+		return errors.New("地域门禁文件超过安全上限")
+	}
 	if e = f.Chmod(0640); e != nil {
 		return e
 	}
@@ -229,7 +295,10 @@ func contains(a []span, ip netip.Addr) bool {
 	i := sort.Search(len(a), func(i int) bool { return a[i].first.Compare(ip) > 0 }) - 1
 	return i >= 0 && a[i].first.BitLen() == ip.BitLen() && a[i].last.Compare(ip) >= 0
 }
-func match(s State) Matcher { return Matcher{s.Mode, ranges(s.Regions), ranges(s.Blocked)} }
+func match(s State) Matcher {
+	gate := s.PanelGate()
+	return Matcher{gate.Mode, ranges(gate.Regions), ranges(gate.Blocked)}
+}
 func (m Matcher) Allows(ip netip.Addr) bool {
 	if !ip.IsValid() {
 		return false

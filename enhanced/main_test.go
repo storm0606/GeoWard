@@ -3,13 +3,18 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"image"
+	"image/jpeg"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestUpstreamSafety(t *testing.T) {
@@ -31,7 +36,7 @@ func TestObserveAndBlock(t *testing.T) {
 	for _, mode := range []string{"observe", "block"} {
 		t.Run(mode, func(t *testing.T) {
 			var logs bytes.Buffer
-			h, close, e := setup(Options{mode, u, 1 << 20, 2, false, &logs})
+			h, close, e := setup(Options{mode, u, 1 << 20, 2, false, &logs, ""})
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -86,7 +91,7 @@ func TestOversizedAndUpstream403(t *testing.T) {
 	defer up.Close()
 	u, _ := url.Parse(up.URL)
 	var logs bytes.Buffer
-	h, close, e := setup(Options{"block", u, 65536, 1, false, &logs})
+	h, close, e := setup(Options{"block", u, 65536, 1, false, &logs, ""})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -129,7 +134,7 @@ func TestBodyInspection(t *testing.T) {
 	defer up.Close()
 	u, _ := url.Parse(up.URL)
 	var logs bytes.Buffer
-	h, close, e := setup(Options{"block", u, 1 << 20, 2, false, &logs})
+	h, close, e := setup(Options{"block", u, 1 << 20, 2, false, &logs, ""})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -160,7 +165,7 @@ func TestProxySourceTrust(t *testing.T) {
 	defer up.Close()
 	u, _ := url.Parse(up.URL)
 	var logs bytes.Buffer
-	h, close, e := setup(Options{"observe", u, 1 << 20, 1, false, &logs})
+	h, close, e := setup(Options{"observe", u, 1 << 20, 1, false, &logs, ""})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -181,7 +186,7 @@ func TestAmbiguousInputDoesNotReachSource(t *testing.T) {
 	defer up.Close()
 	u, _ := url.Parse(up.URL)
 	var logs bytes.Buffer
-	h, close, e := setup(Options{"block", u, 65536, 1, true, &logs})
+	h, close, e := setup(Options{"block", u, 65536, 1, true, &logs, ""})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -249,7 +254,7 @@ func TestRepresentativeAttackMatrix(t *testing.T) {
 	defer up.Close()
 	u, _ := url.Parse(up.URL)
 	var logs bytes.Buffer
-	h, close, e := setup(Options{"block", u, 65536, 2, false, &logs})
+	h, close, e := setup(Options{"block", u, 65536, 2, false, &logs, ""})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -298,9 +303,290 @@ func TestRepresentativeAttackMatrix(t *testing.T) {
 
 func TestUnsafeCombinedBodyBudget(t *testing.T) {
 	u, _ := url.Parse("http://127.0.0.1:8080")
-	_, close, e := setup(Options{"block", u, 16 << 20, 32, false, io.Discard})
+	_, close, e := setup(Options{"block", u, 16 << 20, 32, false, io.Discard, ""})
 	if e == nil {
 		close()
 		t.Fatal("不允许独立合法参数组合消耗超过服务内存")
+	}
+}
+
+// 可信代理必须保留 TLS 终止后的公网协议、站点 Host 与真实来源。
+func TestTrustedProxyPreservesPublicOrigin(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(strings.Join([]string{r.Host, r.Header.Get("X-Forwarded-Proto"), r.Header.Get("X-Forwarded-For"), r.Header.Get("X-Real-IP")}, "|")))
+	}))
+	defer up.Close()
+	u, _ := url.Parse(up.URL)
+	for _, trusted := range []bool{true, false} {
+		h, close, e := setup(Options{"observe", u, 1 << 20, 2, trusted, io.Discard, ""})
+		if e != nil {
+			t.Fatal(e)
+		}
+		r := httptest.NewRequest("GET", "http://example.test:8443/health", nil)
+		r.RemoteAddr = "127.0.0.1:1234"
+		r.Header.Set("X-Real-IP", "192.0.2.1")
+		r.Header.Set("X-Forwarded-Proto", "https")
+		r.Header.Set("X-Forwarded-For", "198.51.100.1")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		close()
+		want := u.Host + "|http|127.0.0.1|127.0.0.1"
+		if trusted {
+			want = "example.test:8443|https|192.0.2.1|192.0.2.1"
+		}
+		if w.Code != 200 || w.Body.String() != want {
+			t.Fatalf("trusted=%v status=%d got=%q want=%q", trusted, w.Code, w.Body.String(), want)
+		}
+	}
+}
+
+// 真实源站模拟正常较慢的处理，不能沿用旧 15 秒超时。
+func TestSlowUpstreamAndBoundedBody(t *testing.T) {
+	if testing.Short() {
+		t.Skip("真实 16 秒源站回归")
+	}
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength != 512<<10 {
+			t.Errorf("长度 %d", r.ContentLength)
+		}
+		n, e := io.Copy(io.Discard, r.Body)
+		if e != nil || n != 512<<10 {
+			t.Errorf("body %d %v", n, e)
+		}
+		time.Sleep(16 * time.Second)
+		w.WriteHeader(200)
+	}))
+	defer up.Close()
+	u, _ := url.Parse(up.URL)
+	h, close, e := setup(Options{"observe", u, 5 << 20, 3, false, io.Discard, ""})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer close()
+	r := httptest.NewRequest("POST", "http://example.test/upload", bytes.NewReader(make([]byte, 512<<10)))
+	r.Header.Set("Content-Type", "image/jpeg")
+	r.RemoteAddr = "192.0.2.1:1234"
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != 200 {
+		t.Fatalf("慢源站状态 %d", w.Code)
+	}
+}
+
+// 浏览器并行读取小资源可以等待检测槽，不应立即返回 503。
+func TestBriefAssetBurst(t *testing.T) {
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { time.Sleep(100 * time.Millisecond); w.WriteHeader(200) }))
+	defer up.Close()
+	u, _ := url.Parse(up.URL)
+	h, close, e := setup(Options{"observe", u, 5 << 20, 3, false, io.Discard, ""})
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer close()
+	var wg sync.WaitGroup
+	for i := 0; i < 12; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r := httptest.NewRequest("GET", "http://example.test/asset", nil)
+			r.RemoteAddr = "192.0.2.1:1234"
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 200 {
+				t.Errorf("并发资源状态 %d", w.Code)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+// 默认 CRS 会将原始 JPEG MIME 作为异常；观察模式用于逐站点验证，不能直接宣称已适配阻断。
+func TestRawJPEGDefaultModeDifference(t *testing.T) {
+	var body bytes.Buffer
+	im := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	if err := jpeg.Encode(&body, im, nil); err != nil {
+		t.Fatal(err)
+	}
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		b, e := io.ReadAll(r.Body)
+		if e != nil || !bytes.Equal(b, body.Bytes()) {
+			t.Errorf("JPEG 正文不一致")
+		}
+		w.WriteHeader(200)
+	}))
+	defer up.Close()
+	u, _ := url.Parse(up.URL)
+	for _, mode := range []string{"observe", "block"} {
+		var logs bytes.Buffer
+		h, close, e := setup(Options{mode, u, 5 << 20, 3, false, &logs, ""})
+		if e != nil {
+			t.Fatal(e)
+		}
+		r := httptest.NewRequest("POST", "http://example.test/image", bytes.NewReader(body.Bytes()))
+		r.RemoteAddr = "192.0.2.1:1234"
+		r.Header.Set("Content-Type", "image/jpeg")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		close()
+		want := 200
+		if mode == "block" {
+			want = 403
+		}
+		if w.Code != want {
+			t.Fatalf("%s JPEG status=%d logs=%s", mode, w.Code, logs.String())
+		}
+		var event Event
+		if e := json.Unmarshal(logs.Bytes(), &event); e != nil {
+			t.Fatal(e)
+		}
+		found := false
+		for _, id := range event.RuleIDs {
+			if id == 920420 {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%s 未标出默认 MIME 规则", mode)
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatal("默认阻断与观察转发不一致")
+	}
+}
+
+// 合成 JPEG 仅发往本地隔离源站；同时验证严格限定范围、正文完整和原有规则仍生效。
+func TestJPEGUploadProfile(t *testing.T) {
+	var data bytes.Buffer
+	im := image.NewRGBA(image.Rect(0, 0, 128, 128))
+	// 确定性的非零像素分布，避免只测试全黑的高度可压缩图像。
+	var n uint32 = 12345
+	for i := range im.Pix {
+		n = n*1664525 + 1013904223
+		im.Pix[i] = byte(n >> 24)
+	}
+	if e := jpeg.Encode(&data, im, nil); e != nil {
+		t.Fatal(e)
+	}
+	var calls atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		b, e := io.ReadAll(r.Body)
+		if e != nil || !bytes.Equal(b, data.Bytes()) || r.Header.Get("Content-Type") != "image/jpeg" {
+			t.Error("源站收到非预期正文或 MIME")
+		}
+		if r.Header.Get("X-Geoward-Validated-Jpeg") != "" {
+			t.Error("内部标记泄漏到源站")
+		}
+		if r.Header.Get("Authorization") != "Bearer synthetic-test" {
+			t.Error("授权头未保留")
+		}
+		w.WriteHeader(200)
+	}))
+	defer up.Close()
+	u, _ := url.Parse(up.URL)
+	for _, mode := range []string{"observe", "block"} {
+		t.Run(mode, func(t *testing.T) {
+			var logs bytes.Buffer
+			h, close, e := setup(Options{mode, u, 65536, 2, false, &logs, "/api/image"})
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer close()
+			r := httptest.NewRequest("POST", "/api/image", bytes.NewReader(data.Bytes()))
+			r.RemoteAddr = "192.0.2.1:1234"
+			r.Header.Set("Content-Type", "image/jpeg")
+			r.Header.Set("Authorization", "Bearer synthetic-test")
+			r.Header.Set("Content-Length", strconv.Itoa(data.Len()))
+			r.Header.Set("User-Agent", "Mozilla/5.0")
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 200 {
+				t.Fatalf("JPEG %d %s", w.Code, logs.String())
+			}
+			var ev Event
+			if e := json.Unmarshal(logs.Bytes(), &ev); e != nil || ev.Outcome != "passed" || len(ev.Findings) != 0 {
+				t.Fatalf("JPEG 误报 %s", logs.String())
+			}
+			// 真实 HTTP 入口：验证 net/http 解析的请求 URI、MIME、原始正文与鉴权头。
+			front := httptest.NewServer(h)
+			real, e := http.NewRequest("POST", front.URL+"/api/image", bytes.NewReader(data.Bytes()))
+			if e != nil {
+				t.Fatal(e)
+			}
+			// 真实业务域名，避免数值 Host 本身命中独立协议规则。
+			real.Host = "example.test"
+			real.Header.Set("Content-Type", "image/jpeg")
+			real.Header.Set("Authorization", "Bearer synthetic-test")
+			res, e := front.Client().Do(real)
+			if e != nil {
+				front.Close()
+				t.Fatal(e)
+			}
+			io.Copy(io.Discard, res.Body)
+			res.Body.Close()
+			front.Close()
+			if res.StatusCode != 200 {
+				t.Fatalf("真实 JPEG 请求 %d", res.StatusCode)
+			}
+			all := strings.Split(strings.TrimSpace(logs.String()), "\n")
+			if e := json.Unmarshal([]byte(all[len(all)-1]), &ev); e != nil || ev.Outcome != "passed" || len(ev.Findings) != 0 {
+				t.Fatalf("真实 HTTP 误报 %s", all[len(all)-1])
+			}
+
+			for _, tc := range []struct {
+				path, ct string
+				body     []byte
+				want     int
+			}{
+				{"/api/image", "image/jpeg", []byte("not an image"), 415},
+				{"/api/image", "text/plain", data.Bytes(), 415},
+				{"/api/image", "image/jpeg", bytes.Repeat([]byte{1}, 65537), 413},
+			} {
+				before := calls.Load()
+				r = httptest.NewRequest("POST", tc.path, bytes.NewReader(tc.body))
+				r.RemoteAddr = "192.0.2.1:1234"
+				r.Header.Set("Content-Type", tc.ct)
+				w = httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				if w.Code != tc.want || calls.Load() != before {
+					t.Fatalf("非法上传 %d want %d", w.Code, tc.want)
+				}
+			}
+			before := calls.Load()
+			r = httptest.NewRequest("POST", "/api/image-other", bytes.NewReader(data.Bytes()))
+			r.RemoteAddr = "192.0.2.1:1234"
+			r.Header.Set("Content-Type", "image/jpeg")
+			r.Header.Set("X-Geoward-Validated-Jpeg", "1")
+			w = httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 400 || calls.Load() != before {
+				t.Fatalf("伪造内部头 %d", w.Code)
+			}
+			if mode == "block" {
+				for _, path := range []string{"/api/image-other", "/api/image?x=" + url.QueryEscape("<script>alert(1)</script>"), "/api/%69mage", "http://example.test/api/image", "/api/image?"} {
+					before := calls.Load()
+					r = httptest.NewRequest("POST", path, bytes.NewReader(data.Bytes()))
+					r.RemoteAddr = "192.0.2.1:1234"
+					r.Header.Set("Content-Type", "image/jpeg")
+					w = httptest.NewRecorder()
+					h.ServeHTTP(w, r)
+					if w.Code != 403 || calls.Load() != before {
+						t.Fatalf("非精确路径意外放行 %s %d", path, w.Code)
+					}
+				}
+				before := calls.Load()
+				r = httptest.NewRequest("POST", "/api/image", bytes.NewReader(data.Bytes()))
+				r.RemoteAddr = "192.0.2.1:1234"
+				r.Header.Set("Content-Type", "image/jpeg")
+				r.Header.Set("User-Agent", "<script>alert(1)</script>")
+				w = httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				if w.Code != 403 || calls.Load() != before {
+					t.Fatalf("请求头攻击意外放行 %d %s", w.Code, logs.String())
+				}
+			}
+		})
 	}
 }

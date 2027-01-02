@@ -38,14 +38,16 @@ type Request struct {
 }
 
 type Response struct {
-	OK      bool            `json:"ok"`
-	Status  string          `json:"status,omitempty"`
-	Active  bool            `json:"active"`
-	Pending bool            `json:"pending"`
-	Token   string          `json:"token,omitempty"`
-	Expires *time.Time      `json:"expires,omitempty"`
-	Message string          `json:"message,omitempty"`
-	Data    json.RawMessage `json:"data,omitempty"`
+	OK        bool            `json:"ok"`
+	Status    string          `json:"status,omitempty"`
+	Active    bool            `json:"active"`
+	Mode      string          `json:"mode,omitempty"`
+	PanelMode string          `json:"panel_mode,omitempty"`
+	Pending   bool            `json:"pending"`
+	Token     string          `json:"token,omitempty"`
+	Expires   *time.Time      `json:"expires,omitempty"`
+	Message   string          `json:"message,omitempty"`
+	Data      json.RawMessage `json:"data,omitempty"`
 }
 
 // Extension 仅由编译时明确注册的类型化操作使用；接口不接收 shell 或文件执行路径。
@@ -220,20 +222,18 @@ func (s *Server) run(ctx context.Context, q Request) (Response, error) {
 		r.Data, e = json.Marshal(map[string]any{"ips": ips})
 		return r, e
 	case "status":
-		active, e := m.Status(ctx)
+		actual, e := m.Describe(ctx)
 		if e != nil {
 			return r, e
 		}
-		r.Active = active != ""
+		r.Active = actual.Active
+		r.Mode = actual.Mode
+		r.PanelMode = actual.PanelMode
 		r.Status = "未启用"
 		if r.Active {
 			r.Status = "已加载专用防护表"
 		}
-		_, e = os.Stat(filepath.Join(m.Dir, "pending.json"))
-		if e != nil && !errors.Is(e, os.ErrNotExist) {
-			return r, e
-		}
-		r.Pending = e == nil
+		r.Pending = actual.Pending
 		if r.Pending {
 			r.Status += "；等待确认"
 			if s.pending.token != "" && now.Before(s.pending.expires) {
@@ -285,6 +285,8 @@ func (s *Server) run(ctx context.Context, q Request) (Response, error) {
 		}
 		s.pending = pendingSSH{token: p.Token, expires: p.Deadline, peers: trusted}
 		r.Active = true
+		r.Mode = p.AfterAccess.Mode
+		r.PanelMode = p.AfterAccess.PanelMode()
 		r.Pending = true
 		r.Token = p.Token
 		r.Expires = &p.Deadline

@@ -685,6 +685,15 @@
           "valid_until": {
             "type": "string",
             "format": "date-time"
+          },
+          "panel_mode": {
+            "type": "string",
+            "enum": [
+              "allow",
+              "deny",
+              "closed"
+            ],
+            "description": "实际公网管理面板门禁，独立于整机 mode；未发布时缺省。"
           }
         },
         "required": [
@@ -751,6 +760,42 @@
             "items": {
               "type": "string"
             }
+          },
+          "observe_basis": {
+            "type": "string",
+            "enum": [
+              "allow",
+              "deny"
+            ],
+            "description": "观察对象：allow=地域之外；deny=地域之内。未填写兼容原地域之内。"
+          },
+          "panel": {
+            "type": "object",
+            "description": "仅整机 observe 时可能存在，由 root 继承的已确认管理面板规则。",
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "allow",
+                  "deny"
+                ]
+              },
+              "regions": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "blocked": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "mode"
+            ]
           }
         },
         "required": [
@@ -1053,6 +1098,15 @@
                 "type": "null"
               }
             ]
+          },
+          "panel_mode": {
+            "type": "string",
+            "enum": [
+              "allow",
+              "deny",
+              "closed"
+            ],
+            "description": "实际公网管理面板门禁，独立于整机 mode；未发布时缺省。"
           }
         },
         "required": [

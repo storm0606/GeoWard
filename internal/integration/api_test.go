@@ -22,6 +22,7 @@ import (
 
 	"geoward/internal/access"
 	"geoward/internal/events"
+	"geoward/internal/logreset"
 	"geoward/internal/store"
 	"geoward/internal/weblog"
 )
@@ -135,6 +136,23 @@ func TestPublishedStatusAndPolicy(t *testing.T) {
 	defer a.lookup.Close()
 	h := a.Handler()
 	if w := do(h, "GET", "/api/v1/policy", key); w.Code != 200 || !strings.Contains(w.Body.String(), "36000-38000") || strings.Contains(w.Body.String(), "trusted\":") {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	panel := s.PanelGate()
+	s.Mode = "observe"
+	s.ObserveBasis = "allow"
+	s.Panel = &panel
+	s.Regions = []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}
+	if e := access.Publish(path, s, now.Add(time.Minute)); e != nil {
+		t.Fatal(e)
+	}
+	if w := do(h, "GET", "/api/v1/status", key); w.Code != 200 || !strings.Contains(w.Body.String(), `"mode":"observe"`) || !strings.Contains(w.Body.String(), `"panel_mode":"allow"`) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w := do(h, "GET", "/api/v1/ip/192.0.2.1", key); w.Code != 200 || !strings.Contains(w.Body.String(), `"panel_region_allowed":true`) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	if w := do(h, "GET", "/api/v1/ip/203.0.113.1", key); w.Code != 200 || !strings.Contains(w.Body.String(), `"panel_region_allowed":false`) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	a.now = func() time.Time { return now.Add(2 * time.Minute) }
@@ -628,4 +646,87 @@ func TestRealGeoSourceIndex(t *testing.T) {
 		time.Sleep(100 * time.Millisecond)
 	}
 	t.Fatal("地域索引建立超时")
+}
+
+func TestPendingLogResetHidesDataOnly(t *testing.T) {
+	keyPath, key := keyFixture(t)
+	dir := t.TempDir()
+	a := New(Options{KeyFile: keyPath, NetworkDB: filepath.Join(dir, "events.db"), WebDB: filepath.Join(dir, "web.db"), StatsDir: dir})
+	defer a.lookup.Close()
+	if e := os.WriteFile(filepath.Join(dir, "reset.pending"), []byte(time.Now().Format(time.RFC3339Nano)), 0600); e != nil {
+		t.Fatal(e)
+	}
+	h := a.Handler()
+	for _, path := range []string{"/api/v1/overview?days=1", "/api/v1/events?days=1", "/api/v1/web/events?days=1"} {
+		if w := do(h, "GET", path, key); w.Code != 503 || !strings.Contains(w.Body.String(), "reset_in_progress") {
+			t.Fatal(path, w.Code, w.Body.String())
+		}
+	}
+	if w := do(h, "GET", "/api/v1/status", key); w.Code != 200 {
+		t.Fatal("防护状态应不受影响", w.Code)
+	}
+	if w := do(h, "POST", "/api/v1/logs-reset", key); w.Code != 405 {
+		t.Fatal("业务只读 API 不应能清空", w.Code)
+	}
+}
+
+func TestOverviewAndEventsAfterLogReset(t *testing.T) {
+	if _, e := exec.LookPath("sqlite3"); e != nil {
+		t.Skip("SQLite CLI 未安装")
+	}
+	ctx := context.Background()
+	dir := t.TempDir()
+	keyfile, key := keyFixture(t)
+	n := store.DB{Path: filepath.Join(dir, "events.db")}
+	w := weblog.DB{Path: filepath.Join(dir, "web.db")}
+	if e := n.Init(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if e := w.Init(ctx); e != nil {
+		t.Fatal(e)
+	}
+	now := time.Now()
+	if e := n.Write(ctx, []store.Row{{Cursor: "old", Event: events.Event{At: now.Add(-time.Minute), Source: "192.0.2.1", Protocol: "TCP", Port: 22, Reason: "geo"}}}, "old", now); e != nil {
+		t.Fatal(e)
+	}
+	ev := weblog.Detect(weblog.Request{At: now.Add(-time.Minute), IP: "192.0.2.2", Target: "/.env", Method: "GET", Status: 404, Mode: "light"})
+	if e := w.Write(ctx, "site", weblog.Batch{Records: []weblog.Event{ev}, Next: weblog.Cursor{Device: "1", Inode: "2", Offset: 1}}, now); e != nil {
+		t.Fatal(e)
+	}
+	ns, e := n.Snapshot(ctx, 1, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ws, e := w.Snapshot(ctx, 1, now)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = store.SaveSnapshot(filepath.Join(dir, "1.json"), ns); e != nil {
+		t.Fatal(e)
+	}
+	if e = weblog.SaveSnapshot(filepath.Join(dir, "web-1.json"), ws); e != nil {
+		t.Fatal(e)
+	}
+	a := New(Options{KeyFile: keyfile, NetworkDB: n.Path, WebDB: w.Path, StatsDir: dir})
+	defer a.lookup.Close()
+	h := a.Handler()
+	before := do(h, "GET", "/api/v1/overview?days=1", key)
+	if before.Code != 200 || !strings.Contains(before.Body.String(), `"sampled":1`) {
+		t.Fatal(before.Code, before.Body.String())
+	}
+	if _, e = logreset.ResetAll(ctx, n.Path, w.Path, dir); e != nil {
+		t.Fatal(e)
+	}
+	for _, day := range []string{"1", "7", "30"} {
+		got := do(h, "GET", "/api/v1/overview?days="+day, key)
+		if got.Code != 200 || !strings.Contains(got.Body.String(), `"sampled":0`) || !strings.Contains(got.Body.String(), `"totals":[]`) || !strings.Contains(got.Body.String(), `"reset_at":`) {
+			t.Fatal(got.Code, got.Body.String())
+		}
+	}
+	for _, route := range []string{"/api/v1/events?days=1", "/api/v1/web/events?days=1"} {
+		got := do(h, "GET", route, key)
+		if got.Code != 200 || !strings.Contains(got.Body.String(), `"items":[]`) {
+			t.Fatal(got.Code, got.Body.String())
+		}
+	}
 }

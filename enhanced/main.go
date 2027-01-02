@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"image/jpeg"
 	"io"
 	"io/fs"
 	"log"
@@ -20,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,13 +39,21 @@ import (
 	"github.com/corazawaf/coraza/v3/types"
 )
 
+// 上游识别等有限时长的正常业务可超过 15 秒；仍限制握手、读写及排队时间。
+const (
+	upstreamHeaderTimeout = 45 * time.Second
+	requestWriteTimeout   = 75 * time.Second
+	gateWaitTimeout       = 2 * time.Second
+)
+
 type Options struct {
-	Mode         string
-	Upstream     *url.URL
-	BodyLimit    int64
-	Concurrency  int
-	TrustedProxy bool
-	Log          io.Writer
+	Mode            string
+	Upstream        *url.URL
+	BodyLimit       int64
+	Concurrency     int
+	TrustedProxy    bool
+	Log             io.Writer
+	JPEGuploadPaths string
 }
 type Finding struct {
 	ID       string `json:"id"`
@@ -234,6 +244,33 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// 明确列出原始 JPEG 上传路径。禁止通配、编码路径、点段、查询或任意 SecLang。
+var jpegPathRE = regexp.MustCompile(`^/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$`)
+
+func jpegPaths(raw string) (map[string]bool, error) {
+	result := map[string]bool{}
+	if raw == "" {
+		return result, nil
+	}
+	for _, p := range strings.Split(raw, ",") {
+		if len(result) >= 8 || len(p) > 200 || !jpegPathRE.MatchString(p) || result[p] {
+			return nil, errors.New("JPEG 上传路径须为最多 8 个不重复的规范绝对路径，以逗号分隔")
+		}
+		result[p] = true
+	}
+	return result, nil
+}
+
+// 仅做有界容器类型、尺寸初检，不分配整张解码图；完整解码与业务鉴权仍由源站负责。
+func validJPEG(b []byte) bool {
+	if len(b) < 4 || !bytes.HasPrefix(b, []byte{0xff, 0xd8, 0xff}) || !bytes.HasSuffix(b, []byte{0xff, 0xd9}) {
+		return false
+	}
+	c, e := jpeg.DecodeConfig(bytes.NewReader(b))
+	return e == nil && c.Width > 0 && c.Height > 0 && int64(c.Width)*int64(c.Height) <= 50_000_000
+}
+
 func setup(o Options) (http.Handler, func(), error) {
 	if o.Mode != "observe" && o.Mode != "block" {
 		return nil, nil, errors.New("mode 必须为 observe 或 block")
@@ -243,6 +280,10 @@ func setup(o Options) (http.Handler, func(), error) {
 	}
 	if o.BodyLimit*int64(o.Concurrency) > 16<<20 {
 		return nil, nil, errors.New("请求体上限 × 并发限制不得超过 16 MiB")
+	}
+	paths, e := jpegPaths(o.JPEGuploadPaths)
+	if e != nil {
+		return nil, nil, e
 	}
 	var txs sync.Map
 	conf, err := fs.ReadFile(corazaconf.FS, "@coraza.conf-recommended")
@@ -263,7 +304,13 @@ func setup(o Options) (http.Handler, func(), error) {
 		mode = "On"
 	}
 	fmt.Fprintf(&cfg, "SecRuleEngine %s\nSecAuditEngine Off\nSecDebugLogLevel 0\nSecRequestBodyLimit %d\nSecRequestBodyInMemoryLimit %d\nSecRequestBodyJsonDepthLimit 64\nSecResponseBodyAccess Off\n", mode, o.BodyLimit, o.BodyLimit)
-	cfg.WriteString("Include @crs-setup.conf.example\nInclude @owasp_crs/*.conf\n")
+	cfg.WriteString("Include @crs-setup.conf.example\n")
+	// 只有入口完成精确路径、POST、MIME 与有界 JPEG 校验才生成内部标记。
+	// 客户端携带此保留头会被拒绝，转发前删除；不依赖 CRS 对 URI 的重建结果。
+	if len(paths) > 0 {
+		cfg.WriteString("SecRule REQUEST_HEADERS:X-Geoward-Validated-Jpeg \"@streq 1\" \"id:11000,phase:1,pass,nolog,t:none,ctl:requestBodyAccess=Off,ctl:ruleRemoveById=920420\"\n")
+	}
+	cfg.WriteString("Include @owasp_crs/*.conf\n")
 	waf, err := coraza.NewWAF(coraza.NewWAFConfig().WithDebugLogger(debuglog.Noop()).WithRootFS(crs.FS).WithDirectives(cfg.String()).WithErrorCallback(func(r types.MatchedRule) {
 		v, ok := txs.Load(r.TransactionID())
 		if !ok {
@@ -300,15 +347,24 @@ func setup(o Options) (http.Handler, func(), error) {
 			p.Out.Header.Del("X-Forwarded-Host")
 			p.Out.Header.Del("X-Forwarded-Proto")
 			p.SetXForwarded()
+			if o.TrustedProxy {
+				// 前置代理已经校验 Host，并覆盖 X-Forwarded-Proto。仅在可信模式传递合法单值。
+				p.Out.Host = p.In.Host
+				proto := p.In.Header.Values("X-Forwarded-Proto")
+				if len(proto) == 1 && (proto[0] == "https" || proto[0] == "http") {
+					p.Out.Header.Set("X-Forwarded-Proto", proto[0])
+				}
+			}
 			p.Out.Header.Set("X-Real-IP", parseIP(p.In.RemoteAddr))
 		},
-		Transport:    &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext, ResponseHeaderTimeout: 15 * time.Second, MaxConnsPerHost: o.Concurrency, MaxIdleConnsPerHost: o.Concurrency, IdleConnTimeout: 30 * time.Second},
+		Transport:    &http.Transport{Proxy: nil, DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext, ResponseHeaderTimeout: upstreamHeaderTimeout, MaxConnsPerHost: o.Concurrency, MaxIdleConnsPerHost: o.Concurrency, IdleConnTimeout: 30 * time.Second},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, e error) { http.Error(w, "源站不可用", 502) },
 		ErrorLog:     log.New(io.Discard, "", 0),
 	}
 	target := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s := r.Context().Value(ctxKey{}).(*state)
 		s.called = true
+		r.Header.Del("X-Geoward-Validated-Jpeg")
 		proxy.ServeHTTP(w, r)
 	})
 	wrapped := corazahttp.WrapHandler(trackingWAF{waf}, target)
@@ -345,15 +401,27 @@ func setup(o Options) (http.Handler, func(), error) {
 			writeEvent(Event{At: time.Now().UTC(), IP: source, Method: r.Method, Path: safePath(r.URL.EscapedPath()), Status: status, Mode: "enhanced", Outcome: "rejected", Findings: []Finding{}})
 		}
 
+		// 内部策略标记不得来自客户端或前置代理。
+		if len(r.Header.Values("X-Geoward-Validated-Jpeg")) != 0 {
+			reject(400, "请求包含保留的内部头")
+			return
+		}
 		enc := r.Header.Values("Content-Encoding")
 		if r.Method == "CONNECT" || len(r.Method) > 20 || len(r.Header.Values("Upgrade")) != 0 || len(r.Trailer) != 0 || len(r.Header.Values("Content-Type")) > 1 || r.ContentLength > o.BodyLimit || len(enc) > 1 || len(enc) == 1 && !strings.EqualFold(strings.TrimSpace(enc[0]), "identity") {
 			reject(413, "请求类型或体积超出增强模式范围")
 			return
 		}
+		// HTTP 连接上限仍为 64；在读取请求体之前短暂等待空闲检测槽，
+		// 避免浏览器并行加载正常页面资源时立即返回 503，不扩大正文内存预算。
+		wait := time.NewTimer(gateWaitTimeout)
+		defer wait.Stop()
 		select {
 		case gate <- struct{}{}:
 			defer func() { <-gate }()
-		default:
+		case <-r.Context().Done():
+			return
+		case <-wait.C:
+			w.Header().Set("Retry-After", "1")
 			http.Error(w, "防护服务繁忙", 503)
 			return
 		}
@@ -366,6 +434,11 @@ func setup(o Options) (http.Handler, func(), error) {
 		r = r.Clone(context.WithValue(r.Context(), ctxKey{}, st))
 		r.RemoteAddr = net.JoinHostPort(source, "0")
 		// 在 WAF 前拒绝超限的 chunked 体，保证不转发未完整检测的请求。
+		jpegRoute := r.Method == "POST" && paths[r.RequestURI] && r.URL.Path == r.RequestURI && r.URL.RawPath == "" && r.URL.RawQuery == ""
+		if jpegRoute && (r.Header.Get("Content-Type") != "image/jpeg" || r.Body == nil || r.Body == http.NoBody) {
+			reject(415, "该上传接口仅接受原始 JPEG")
+			return
+		}
 		if r.Body != nil && r.Body != http.NoBody {
 			// 必须在发送至源站前读完请求体。发现未知长度/分块体超限时拒绝整个请求。
 			body, e := io.ReadAll(io.LimitReader(r.Body, o.BodyLimit+1))
@@ -373,6 +446,13 @@ func setup(o Options) (http.Handler, func(), error) {
 			if e != nil || int64(len(body)) > o.BodyLimit || len(r.Trailer) != 0 {
 				reject(413, "请求体无法完整检测")
 				return
+			}
+			if jpegRoute {
+				if !validJPEG(body) {
+					reject(415, "JPEG 格式或尺寸不符合上传策略")
+					return
+				}
+				r.Header.Set("X-Geoward-Validated-Jpeg", "1")
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			r.ContentLength = int64(len(body))
@@ -466,6 +546,7 @@ func run() error {
 	body := flag.Int64("body-limit", 1<<20, "最大请求体字节")
 	concurrency := flag.Int("concurrency", 4, "同时检测请求数")
 	trusted := flag.Bool("trusted-proxy", false, "仅信任本机反代覆盖后的 X-Real-IP")
+	jpegPaths := flag.String("jpeg-upload-paths", "", "允许原始 JPEG 的精确 POST 路径，逗号分隔、默认无")
 	check := flag.Bool("check", false, "只检查配置，不监听")
 	logFile := flag.String("log-file", "", "可选预先创建的结构化日志文件，默认 stdout")
 	flag.Parse()
@@ -490,7 +571,7 @@ func run() error {
 			return fmt.Errorf("日志文件不可写：%w", e)
 		}
 	}
-	h, closeWAF, e := setup(Options{*mode, u, *body, *concurrency, *trusted, writer})
+	h, closeWAF, e := setup(Options{*mode, u, *body, *concurrency, *trusted, writer, *jpegPaths})
 	if e != nil {
 		return e
 	}
@@ -499,7 +580,7 @@ func run() error {
 		fmt.Fprintln(os.Stderr, "Coraza", corazaconf.Version, "CRS", crs.Version, "配置检查通过")
 		return nil
 	}
-	srv := &http.Server{Addr: *listen, Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: 30 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32 << 10, ConnState: limitConnections(64), ErrorLog: log.New(io.Discard, "", 0)}
+	srv := &http.Server{Addr: *listen, Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 20 * time.Second, WriteTimeout: requestWriteTimeout, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 32 << 10, ConnState: limitConnections(64), ErrorLog: log.New(io.Discard, "", 0)}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	shutdown := make(chan error, 1)

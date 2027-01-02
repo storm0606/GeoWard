@@ -241,6 +241,9 @@ func (m *Manager) ApplyAccess(ctx context.Context, rules string, afterAccess acc
 		return p, e
 	}
 	defer unlock()
+	if afterAccess.Panel != nil {
+		return p, errors.New("面板地域限制只能由确认状态派生")
+	}
 	if e = afterAccess.Validate(); e != nil {
 		return p, e
 	}
@@ -289,6 +292,18 @@ func (m *Manager) ApplyAccess(ctx context.Context, rules string, afterAccess acc
 	if before == "" {
 		beforeAccess = access.State{Mode: access.ClosedMode}
 	}
+	// 观察模式只改变网络层的 verdict，不扩大管理面板可访问地区。
+	// 仅继承已确认、当前实际内核表一致的门禁；首次观察仍关闭公网。
+	if afterAccess.Mode == "observe" {
+		previous := beforeAccess.PanelGate()
+		if previous.Mode == "allow" || previous.Mode == "deny" {
+			afterAccess.Panel = &previous
+		}
+	}
+	if e = access.CheckPublication(afterAccess); e != nil {
+		return p, e
+	}
+
 	p = Pending{Token: hex.EncodeToString(token), Deadline: m.Now().Add(ttl), Before: before, After: rules, BeforeAccess: beforeAccess, AfterAccess: afterAccess}
 	data, e := json.Marshal(p)
 	if e != nil {
@@ -636,3 +651,79 @@ func (m *Manager) Resume(ctx context.Context) error {
 	return m.publish(state)
 }
 func (m *Manager) Status(ctx context.Context) (string, error) { return m.snapshot(ctx) }
+
+// RuleStatus 为管理面板展示实际模式，而非用户尚未应用的草稿。
+type RuleStatus struct {
+	Active    bool
+	Pending   bool
+	Mode      string
+	PanelMode string
+}
+
+func (m *Manager) Describe(ctx context.Context) (RuleStatus, error) {
+	out := RuleStatus{Mode: access.ClosedMode, PanelMode: access.ClosedMode}
+	var unlock func()
+	var e error
+	for i := 0; i < 5; i++ {
+		unlock, e = m.lock()
+		if e == nil || !errors.Is(e, ErrBusy) {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return out, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+	if e != nil {
+		return out, e
+	}
+	defer unlock()
+	actual, e := m.snapshot(ctx)
+	if e != nil {
+		return out, e
+	}
+	p, e := m.pending()
+	if e != nil {
+		return out, e
+	}
+	out.Active = actual != ""
+	out.Pending = p != nil
+	if !out.Active {
+		return out, nil
+	}
+	out.Mode = "unknown"
+	var expected string
+	var state access.State
+	if p != nil {
+		if !p.Ready || !m.Now().Before(p.Deadline) {
+			return out, nil
+		}
+		expected = p.Expected
+		state = p.AfterAccess
+	} else {
+		expected, e = m.read("confirmed.nft")
+		if e != nil {
+			return out, e
+		}
+		state, e = m.confirmedAccess()
+		if e != nil {
+			return out, e
+		}
+	}
+	if expected == "" || actual != expected || state.Validate() != nil || state.Mode == access.ClosedMode {
+		return out, nil
+	}
+	out.Mode = state.Mode
+	// 仅显示已验证、未过期的实际发布门禁，不把待配置内容当成门禁生效。
+	if m.AccessPath != "" {
+		if published, e := access.ReadPublished(m.AccessPath, m.Now()); e == nil {
+			a, _ := json.Marshal(published.State)
+			b, _ := json.Marshal(state)
+			if bytes.Equal(a, b) {
+				out.PanelMode = state.PanelMode()
+			}
+		}
+	}
+	return out, nil
+}

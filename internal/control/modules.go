@@ -17,6 +17,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"geoward/internal/logreset"
 )
 
 const wafEnv = "/etc/geoward-web/waf.env"
@@ -25,15 +27,18 @@ const wafExe = "/usr/local/bin/geoward-waf"
 const wafUnit = "geoward-waf.service"
 const wafLog = "/var/lib/geoward-waf/access.jsonl"
 
+var jpegUploadPathRE = regexp.MustCompile(`^/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*$`)
+
 var collectorRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`)
 
 type WAFConfig struct {
-	Upstream     string `json:"upstream"`
-	Mode         string `json:"mode"`
-	BodyLimit    int    `json:"body_limit"`
-	Concurrency  int    `json:"concurrency"`
-	TrustedProxy bool   `json:"trusted_proxy"`
-	RoutedAway   bool   `json:"routed_away,omitempty"`
+	Upstream        string `json:"upstream"`
+	Mode            string `json:"mode"`
+	BodyLimit       int    `json:"body_limit"`
+	Concurrency     int    `json:"concurrency"`
+	TrustedProxy    bool   `json:"trusted_proxy"`
+	JPEGUploadPaths string `json:"jpeg_upload_paths,omitempty"`
+	RoutedAway      bool   `json:"routed_away,omitempty"`
 }
 type CollectorConfig struct {
 	Name    string `json:"name"`
@@ -44,6 +49,15 @@ type CollectorConfig struct {
 }
 
 func (c WAFConfig) validate() error {
+	if c.JPEGUploadPaths != "" {
+		seen := map[string]bool{}
+		for _, p := range strings.Split(c.JPEGUploadPaths, ",") {
+			if len(seen) >= 8 || len(p) > 200 || !jpegUploadPathRE.MatchString(p) || seen[p] {
+				return errors.New("JPEG 上传路径须为最多 8 个不重复的规范绝对路径，以逗号分隔")
+			}
+			seen[p] = true
+		}
+	}
 	u, e := url.Parse(c.Upstream)
 	if e != nil || u.User != nil || u.Scheme != "http" || u.Hostname() != "127.0.0.1" || u.RawQuery != "" || u.Fragment != "" || u.Path != "" || u.RawPath != "" || u.ForceQuery || u.Opaque != "" {
 		return errors.New("增强源站仅支持 http://127.0.0.1:<明确端口>")
@@ -92,8 +106,14 @@ func readRootConfig(path string) ([]byte, error) {
 	return b, nil
 }
 func envMap(b []byte, keys ...string) (map[string]string, error) {
+	return envMapOptional(b, nil, keys...)
+}
+func envMapOptional(b []byte, optional []string, keys ...string) (map[string]string, error) {
 	allowed := map[string]bool{}
 	for _, k := range keys {
+		allowed[k] = true
+	}
+	for _, k := range optional {
 		allowed[k] = true
 	}
 	out := map[string]string{}
@@ -124,10 +144,11 @@ func readWAF() (WAFConfig, error) {
 	if e != nil {
 		return c, e
 	}
-	m, e := envMap(b, "UPSTREAM", "MODE", "BODY_LIMIT", "CONCURRENCY", "TRUSTED_PROXY")
+	m, e := envMapOptional(b, []string{"JPEG_UPLOAD_PATHS"}, "UPSTREAM", "MODE", "BODY_LIMIT", "CONCURRENCY", "TRUSTED_PROXY")
 	if e != nil {
 		return c, e
 	}
+	c.JPEGUploadPaths = m["JPEG_UPLOAD_PATHS"]
 	c.Upstream = m["UPSTREAM"]
 	c.Mode = m["MODE"]
 	c.BodyLimit, e = strconv.Atoi(m["BODY_LIMIT"])
@@ -275,7 +296,7 @@ func wafCheck(ctx context.Context, c WAFConfig) error {
 	} else {
 		return errors.New("无法核实面板端口")
 	}
-	return asUser(ctx, "geoward-waf", wafExe, "--check", "--upstream", c.Upstream, "--mode", c.Mode, "--body-limit", strconv.Itoa(c.BodyLimit), "--concurrency", strconv.Itoa(c.Concurrency), "--trusted-proxy="+strconv.FormatBool(c.TrustedProxy))
+	return asUser(ctx, "geoward-waf", wafExe, "--check", "--upstream", c.Upstream, "--mode", c.Mode, "--body-limit", strconv.Itoa(c.BodyLimit), "--concurrency", strconv.Itoa(c.Concurrency), "--trusted-proxy="+strconv.FormatBool(c.TrustedProxy), "--jpeg-upload-paths="+c.JPEGUploadPaths)
 }
 func noWAFConnection(ctx context.Context) error {
 	ss := "/usr/bin/ss"
@@ -315,7 +336,7 @@ func configureWAF(ctx context.Context, c WAFConfig) (any, error) {
 	if e != nil && !errors.Is(e, os.ErrNotExist) {
 		return nil, e
 	}
-	b := []byte(fmt.Sprintf("UPSTREAM=%s\nMODE=%s\nBODY_LIMIT=%d\nCONCURRENCY=%d\nTRUSTED_PROXY=%t\n", c.Upstream, c.Mode, c.BodyLimit, c.Concurrency, c.TrustedProxy))
+	b := []byte(fmt.Sprintf("UPSTREAM=%s\nMODE=%s\nBODY_LIMIT=%d\nCONCURRENCY=%d\nTRUSTED_PROXY=%t\nJPEG_UPLOAD_PATHS=%s\n", c.Upstream, c.Mode, c.BodyLimit, c.Concurrency, c.TrustedProxy, c.JPEGUploadPaths))
 	if e = atomicConfig(wafEnv, b); e != nil {
 		return nil, e
 	}
@@ -417,8 +438,109 @@ func listCollectors(ctx context.Context) ([]CollectorConfig, error) {
 	}
 	return out, nil
 }
+
+const logResetUnit = "geoward-log-reset.service"
+
+type logResetStatus struct {
+	Available bool   `json:"available"`
+	State     string `json:"state"`
+	RunID     string `json:"run_id"`
+}
+
+func resetStatus(ctx context.Context) (logResetStatus, error) {
+	s := logResetStatus{}
+	if _, e := os.Stat("/etc/systemd/system/" + logResetUnit); errors.Is(e, os.ErrNotExist) {
+		return s, nil
+	} else if e != nil {
+		return s, e
+	}
+	out, e := boundedOutput(ctx, "/usr/bin/systemctl", "show", logResetUnit, "-p", "ActiveState", "-p", "Result", "-p", "ExecMainStartTimestampMonotonic")
+	if e != nil {
+		return s, e
+	}
+	m := map[string]string{}
+	for _, l := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(l, "="); ok {
+			m[k] = v
+		}
+	}
+	s.Available = true
+	// oneshot 完成后可能被 systemd 回收；成功凭据以非特权服务写入的有界时间文件为准。
+	s.RunID = ""
+	resultPath := "/var/lib/geoward-log/" + logreset.ResultName
+	f, err := os.OpenFile(resultPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err == nil {
+		fi, statErr := f.Stat()
+		if statErr != nil || !fi.Mode().IsRegular() {
+			f.Close()
+			return s, errors.New("清空完成标记不合法")
+		}
+		b, readErr := io.ReadAll(io.LimitReader(f, 129))
+		f.Close()
+		if readErr != nil || len(b) > 128 {
+			return s, errors.New("清空完成标记不可读取")
+		}
+		t, parseErr := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(b)))
+		if parseErr != nil {
+			return s, errors.New("清空完成标记无效")
+		}
+		s.RunID = t.UTC().Format(time.RFC3339Nano)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return s, err
+	}
+
+	switch {
+	case m["ActiveState"] == "activating" || m["ActiveState"] == "active" || m["ActiveState"] == "deactivating":
+		s.State = "running"
+	case m["ActiveState"] == "failed" || m["Result"] != "" && m["Result"] != "success" || logreset.Pending("/var/lib/geoward-log/events.db"):
+		s.State = "failed"
+	case s.RunID != "":
+		s.State = "complete"
+	default:
+		s.State = "idle"
+	}
+	return s, nil
+}
+func validateLogReset(raw json.RawMessage) error {
+	var q struct {
+		Confirm string `json:"confirm"`
+	}
+	if e := DecodeParams(raw, &q); e != nil {
+		return e
+	}
+	if q.Confirm != "CLEAR_DETECTION_RECORDS" {
+		return errors.New("必须明确确认清空全部检测记录")
+	}
+	return nil
+}
 func ModuleExtensions() map[string]Extension {
 	return map[string]Extension{
+		"logs-reset-status": func(ctx context.Context, p json.RawMessage) (any, error) {
+			var q struct{}
+			if e := DecodeParams(p, &q); e != nil {
+				return nil, e
+			}
+			return resetStatus(ctx)
+		},
+		"logs-reset": func(ctx context.Context, p json.RawMessage) (any, error) {
+			if e := validateLogReset(p); e != nil {
+				return nil, e
+			}
+			s, e := resetStatus(ctx)
+			if e != nil {
+				return nil, e
+			}
+			if !s.Available {
+				return nil, errors.New("检测记录清空服务未安装")
+			}
+			if s.State == "running" {
+				return nil, errors.New("清空正在进行，请勿重复操作")
+			}
+			if e = systemctl(ctx, "start", "--no-block", logResetUnit); e != nil {
+				return nil, e
+			}
+			return map[string]string{"previous_run_id": s.RunID}, nil
+		},
 		"modules-status": func(ctx context.Context, p json.RawMessage) (any, error) {
 			var q struct{}
 			if e := DecodeParams(p, &q); e != nil {

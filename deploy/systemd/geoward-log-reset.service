@@ -1,0 +1,18 @@
+[Unit]
+Description=GeoWard 显式清空并重新开始检测记录
+After=geoward-collect.service geoward-snapshot.service geoward-web-snapshot.service
+[Service]
+Type=oneshot
+User=geoward-log
+Group=geoward-stats
+SupplementaryGroups=geoward-api-data
+ExecStart=/usr/local/bin/geoward logs-reset
+UMask=0027
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/geoward-log /var/lib/geoward-stats
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=50M
+TimeoutStartSec=210

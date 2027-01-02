@@ -201,7 +201,7 @@ func (a App) registerManagement(mux *http.ServeMux, auth func(http.HandlerFunc) 
 			return
 		}
 		switch req.Action {
-		case "status", "ssh-peers", "check", "apply", "disable", "confirm", "rollback", "modules-status", "waf-configure", "waf-mode", "waf-start", "waf-stop", "collector-configure", "collector-start", "collector-stop", "panel-status":
+		case "status", "ssh-peers", "check", "apply", "disable", "confirm", "rollback", "modules-status", "waf-configure", "waf-mode", "waf-start", "waf-stop", "collector-configure", "collector-start", "collector-stop", "panel-status", "logs-reset", "logs-reset-status":
 		case "panel-configure", "panel-renew":
 			extendedDeadline(w, 6*time.Minute)
 		default:

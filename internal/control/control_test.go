@@ -109,6 +109,25 @@ func TestTypedBrokerAndSSHGuard(t *testing.T) {
 	q.remote = netip.MustParseAddrPort("198.51.100.4:54322")
 	peers = append(peers, q)
 	request(Request{Action: "confirm", Token: r.Token, SSHVerified: true}, 200)
+	c.Mode = "observe"
+	c.ObserveBasis = "allow"
+	// 观察模式保留应用/确认门禁，不能因无拦截绕过真实 SSH 检查。
+	peers = nil
+	request(Request{Action: "apply", Policy: &c}, 400)
+	peers = []sshPeer{p, q}
+	r = request(Request{Action: "apply", Policy: &c}, 200)
+	if r.Mode != "observe" || r.PanelMode != "allow" || !r.Pending {
+		t.Fatal(r)
+	}
+	request(Request{Action: "confirm", Token: r.Token, SSHVerified: true}, 400)
+	z := p
+	z.remote = netip.MustParseAddrPort("198.51.100.4:54323")
+	peers = append(peers, z)
+	request(Request{Action: "confirm", Token: r.Token, SSHVerified: true}, 200)
+	st := request(Request{Action: "status"}, 200)
+	if st.Mode != "observe" || st.Pending {
+		t.Fatal(st)
+	}
 	r = request(Request{Action: "disable"}, 200)
 	if !r.Pending || f.table != "" {
 		t.Fatal(r)
@@ -172,5 +191,40 @@ func TestModuleInputGuard(t *testing.T) {
 		if DecodeParams(json.RawMessage(v), &p) == nil {
 			t.Fatal(v)
 		}
+	}
+}
+
+func TestJPEGUploadPathsGuard(t *testing.T) {
+	c := WAFConfig{Upstream: "http://127.0.0.1:8080", Mode: "observe", BodyLimit: 65536, Concurrency: 1}
+	for _, p := range []string{"", "/api/image", "/api/image,/api/photo"} {
+		c.JPEGUploadPaths = p
+		if e := c.validate(); e != nil {
+			t.Fatalf("有效路径 %s: %v", p, e)
+		}
+	}
+	for _, p := range []string{"/", "/api/*", "/api/../image", "/api/%69mage", "/api/image?x=1", "/api/image,", "/api/image,/api/image", "/api/image\nMODE=block", "/api/image with space", "/a,/b,/c,/d,/e,/f,/g,/h,/i"} {
+		c.JPEGUploadPaths = p
+		if c.validate() == nil {
+			t.Fatalf("非法路径通过 %q", p)
+		}
+	}
+	// 旧配置可使用默认空策略；新键须遵循同样的重复和注入检查。
+	old := []byte("UPSTREAM=http://127.0.0.1:8080\nMODE=observe\nBODY_LIMIT=65536\nCONCURRENCY=1\nTRUSTED_PROXY=false\n")
+	for _, suffix := range []string{"", "JPEG_UPLOAD_PATHS=/api/image\n"} {
+		m, e := envMapOptional(append(append([]byte(nil), old...), []byte(suffix)...), []string{"JPEG_UPLOAD_PATHS"}, "UPSTREAM", "MODE", "BODY_LIMIT", "CONCURRENCY", "TRUSTED_PROXY")
+		if e != nil || (suffix != "" && m["JPEG_UPLOAD_PATHS"] != "/api/image") {
+			t.Fatal(e, m)
+		}
+	}
+}
+
+func TestLogResetConfirmation(t *testing.T) {
+	for _, p := range []string{`{}`, `{"confirm":true}`, `{"confirm":"wrong"}`, `{"confirm":"CLEAR_DETECTION_RECORDS","path":"/var/log"}`} {
+		if validateLogReset([]byte(p)) == nil {
+			t.Fatalf("未确认或外部路径错误通过: %s", p)
+		}
+	}
+	if e := validateLogReset([]byte(`{"confirm":"CLEAR_DETECTION_RECORDS"}`)); e != nil {
+		t.Fatal(e)
 	}
 }

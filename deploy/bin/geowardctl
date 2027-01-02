@@ -48,6 +48,7 @@ run(){
      unset admin_password; return 1
    fi
    unset admin_password; echo "密码已更新，旧会话已失效";;
+ logs-reset) [[ $# = 2 && "$2" = --confirm ]] || { echo "清空全部检测记录须明确确认：geowardctl logs-reset --confirm";return 1; }; systemctl start geoward-log-reset.service; echo "检测记录已清空，原始系统和业务日志保留";;
  geo-status) [[ $# = 1 ]] || return 2; "$geo" geo-source status;;
  geo-download) [[ $# = 1 ]] || return 2; runuser -u geoward-ui -- "$geo" geo-source download;;
  panel-status) "$geo" panel status;;
@@ -70,7 +71,7 @@ run(){
    "$geo" suspend
    systemctl stop geoward-api.socket geoward-api.service geoward-ssh-probe.socket geoward-control.socket geoward-control.service geoward-panel-renew.timer geoward-panel-renew.service
    while IFS= read -r unit; do
-     case "$unit" in geoward-ssh-probe@*.service|geoward-web.service|geoward-restore.service|geoward-rollback.timer|geoward-collect.timer|geoward-collect.service|geoward-snapshot.timer|geoward-snapshot.service|geoward-web-collect@*.timer|geoward-web-collect@*.service|geoward-web-snapshot.timer|geoward-web-snapshot.service) systemctl stop "$unit";; esac
+     case "$unit" in geoward-ssh-probe@*.service|geoward-web.service|geoward-restore.service|geoward-rollback.timer|geoward-collect.timer|geoward-collect.service|geoward-snapshot.timer|geoward-snapshot.service|geoward-web-collect@*.timer|geoward-web-collect@*.service|geoward-web-snapshot.timer|geoward-web-snapshot.service|geoward-log-reset.service) systemctl stop "$unit";; esac
    done < <(active_own_units)
    echo "暂停界卫，保留配置和统计；暂停状态不会重启自动解锁";;
  restart)
@@ -110,23 +111,23 @@ run(){
      case "$unit" in geoward-ssh-probe@*.service|geoward-web.service|geoward-restore.service|geoward-rollback.timer|geoward-collect.timer|geoward-snapshot.timer|geoward-web-collect@*.timer|geoward-web-snapshot.timer|geoward-waf.service) systemctl disable --now "$unit" || true;; esac
    done < <(own_units)
    while IFS= read -r unit; do
-     case "$unit" in geoward-ssh-probe@*.service|geoward-web.service|geoward-restore.service|geoward-rollback.service|geoward-rollback.timer|geoward-collect.service|geoward-collect.timer|geoward-snapshot.service|geoward-snapshot.timer|geoward-web-collect@*.timer|geoward-web-collect@*.service|geoward-web-snapshot.timer|geoward-web-snapshot.service|geoward-waf.service) systemctl stop "$unit";; esac
+     case "$unit" in geoward-ssh-probe@*.service|geoward-web.service|geoward-restore.service|geoward-rollback.service|geoward-rollback.timer|geoward-collect.service|geoward-collect.timer|geoward-snapshot.service|geoward-snapshot.timer|geoward-web-collect@*.timer|geoward-web-collect@*.service|geoward-web-snapshot.timer|geoward-web-snapshot.service|geoward-log-reset.service|geoward-waf.service) systemctl stop "$unit";; esac
    done < <(active_own_units)
-   for name in geoward-ssh-probe.socket geoward-ssh-probe@.service geoward-control.socket geoward-control.service geoward-panel-renew.timer geoward-panel-renew.service geoward-api.socket geoward-api.service geoward-web.service geoward-restore.service geoward-rollback.timer geoward-rollback.service geoward-collect.timer geoward-collect.service geoward-snapshot.timer geoward-snapshot.service geoward-web-collect@.timer geoward-web-collect@.service geoward-web-snapshot.timer geoward-web-snapshot.service geoward-waf.service; do rm -f -- "/etc/systemd/system/$name"; done
+   for name in geoward-ssh-probe.socket geoward-ssh-probe@.service geoward-control.socket geoward-control.service geoward-panel-renew.timer geoward-panel-renew.service geoward-api.socket geoward-api.service geoward-web.service geoward-restore.service geoward-rollback.timer geoward-rollback.service geoward-collect.timer geoward-collect.service geoward-snapshot.timer geoward-snapshot.service geoward-web-collect@.timer geoward-web-collect@.service geoward-web-snapshot.timer geoward-web-snapshot.service geoward-log-reset.service geoward-waf.service; do rm -f -- "/etc/systemd/system/$name"; done
    for name in geoward geowardctl geoward-waf; do
      p="/usr/local/bin/$name"; if [[ -L "$p" && "$(readlink "$p")" == /opt/geoward/releases/* ]]; then rm -- "$p"; fi
    done
    systemctl daemon-reload
    rm -f -- "$marker"
    echo "界卫服务已卸载；保留 /etc/geoward*、/var/lib/geoward* 和版本归档；未修改其他应用";;
- *) echo "用法: geowardctl [status|start|stop|restart|update|upgrade|entry|reset-entry|reset-admin|reset-password|change-password|reset-api-key|panel-status|panel-configure|panel-public|panel-renew|install-certbot|geo-status|geo-download|uninstall]"; return 2;;
+ *) echo "用法: geowardctl [status|start|stop|restart|update|upgrade|entry|reset-entry|reset-admin|reset-password|change-password|reset-api-key|panel-status|panel-configure|panel-public|panel-renew|install-certbot|geo-status|geo-download|logs-reset|uninstall]"; return 2;;
  esac
 }
 if [[ $# -gt 0 ]]; then run "$@"; exit; fi
 # 菜单需要接住命令失败。用独立 Bash 执行，外层条件不会使内部的 errexit 失效。
 run_menu(){ "$BASH" "$0" "$@"; }
 while true; do
- printf "\n界卫 SSH 管理\n1. 运行状态\n2. 启动\n3. 停止\n4. 重启管理服务\n5. 查看版本 / 更新说明\n6. 升级（本地校验包）\n7. 查看安全入口\n8. 重置安全入口\n9. 卸载\n10. 重置管理员账号及密码\n11. 修改管理员密码\n12. 随机重置管理员密码\n13. 随机重置本机 API Key\n14. 查看 HTTPS 与面板监听状态\n15. 公网 HTTPS（默认 8787）或恢复本地\n16. 马上检查证书续期\n17. 安装可选 Certbot\n18. 查看地域数据源状态\n19. 下载官方地域数据源\n0. 退出\n"
+ printf "\n界卫 SSH 管理\n1. 运行状态\n2. 启动\n3. 停止\n4. 重启管理服务\n5. 查看版本 / 更新说明\n6. 升级（本地校验包）\n7. 查看安全入口\n8. 重置安全入口\n9. 卸载\n10. 重置管理员账号及密码\n11. 修改管理员密码\n12. 随机重置管理员密码\n13. 随机重置本机 API Key\n14. 查看 HTTPS 与面板监听状态\n15. 公网 HTTPS（默认 8787）或恢复本地\n16. 马上检查证书续期\n17. 安装可选 Certbot\n18. 查看地域数据源状态\n19. 下载官方地域数据源\n20. 清空所有检测记录\n0. 退出\n"
  read -rp "请选择: " choice
  case "$choice" in
   1) run_menu status || true;; 2) run_menu start || true;;
@@ -162,6 +163,7 @@ while true; do
   17) read -rp "从官方软件源安装可选 Certbot？输入 yes: " confirm; [[ "$confirm" != yes ]] || run_menu install-certbot --yes || true;;
   18) run_menu geo-status || true;;
   19) read -rp "确认下载官方 IPv4/IPv6 地域数据？输入 yes: " confirm; [[ "$confirm" != yes ]] || run_menu geo-download || true;;
+  20) read -rp "确认不可撤销地清空界卫检测记录和统计？输入 CLEAR: " confirm; [[ "$confirm" != CLEAR ]] || run_menu logs-reset --confirm || true;;
   0) exit;; *) echo "无效选项";;
  esac
 done

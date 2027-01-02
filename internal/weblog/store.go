@@ -44,6 +44,7 @@ var sourceRE = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 const schema = `
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
+CREATE TABLE IF NOT EXISTS log_reset(id INTEGER PRIMARY KEY CHECK(id=1),cutoff_us INTEGER NOT NULL,at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS web_cursor(source TEXT PRIMARY KEY,device TEXT NOT NULL,inode TEXT NOT NULL,offset INTEGER NOT NULL,discard INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS web_previous(source TEXT PRIMARY KEY,device TEXT NOT NULL,inode TEXT NOT NULL,offset INTEGER NOT NULL,discard INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS web_health(source TEXT PRIMARY KEY,last_success TEXT);
@@ -331,6 +332,16 @@ func (d DB) Write(ctx context.Context, source string, b Batch, now time.Time) er
 	if !sourceRE.MatchString(source) || len(b.Records) > 2000 || !validCursor(b.Next) || b.previous != nil && !validCursor(*b.previous) {
 		return errors.New("无效 Web 批次")
 	}
+	// 以事件真实发生时间过滤落后于本轮的日志。事务内再做水位一致性校验，
+	// 并发重置不能让已整理的旧批次重新进入统计。
+	raw, e := d.query(ctx, "SELECT coalesce((SELECT cutoff_us FROM log_reset WHERE id=1),0);", false)
+	if e != nil {
+		return e
+	}
+	resetUS, e := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
+	if e != nil {
+		return e
+	}
 	type key struct {
 		Minute                  int64
 		Mode, Outcome, Category string
@@ -356,10 +367,13 @@ func (d DB) Write(ctx context.Context, source string, b Batch, now time.Time) er
 	}
 	output := stream.NewWriter(spool)
 	sql := bufio.NewWriterSize(output, 64<<10)
-	sql.WriteString("BEGIN IMMEDIATE;\n")
+	fmt.Fprintf(sql, "BEGIN IMMEDIATE; CREATE TEMP TABLE reset_guard(ok INTEGER CHECK(ok=1)); INSERT INTO reset_guard SELECT coalesce((SELECT cutoff_us FROM log_reset WHERE id=1),0)=%d;\n", resetUS)
 	for _, ev := range b.Records {
 		if ev.At.IsZero() || ev.IP == "" || !oneOf(ev.Mode, "light", "enhanced") || !oneOf(ev.Outcome, "passed", "observed", "blocked", "upstream_error", "rejected") {
 			return errors.New("无效结构化事件")
+		}
+		if ev.At.UnixMicro() <= resetUS {
+			continue
 		}
 		ts := ev.At.Unix()
 		m := ts / 60 * 60
@@ -419,6 +433,15 @@ func (d DB) Write(ctx context.Context, source string, b Batch, now time.Time) er
 	return err
 }
 
+// Reset 删除所有衍生的威胁、质量与聚合记录，保留当前及轮换游标、健康信息。
+func (d DB) Reset(ctx context.Context, cutoff time.Time) error {
+	if cutoff.IsZero() || cutoff.UnixMicro() <= 0 {
+		return errors.New("无效检测重置时间")
+	}
+	_, e := d.query(ctx, fmt.Sprintf("BEGIN IMMEDIATE; DELETE FROM web_total; DELETE FROM web_ip_hour; DELETE FROM web_detail; DELETE FROM web_quality; INSERT INTO log_reset VALUES(1,%d,%s) ON CONFLICT(id) DO UPDATE SET cutoff_us=excluded.cutoff_us,at=excluded.at; COMMIT;", cutoff.UnixMicro(), lit(cutoff.UTC().Format(time.RFC3339Nano))), false)
+	return e
+}
+
 type Snapshot struct {
 	Days              int               `json:"days"`
 	Generated         time.Time         `json:"generated"`
@@ -427,6 +450,7 @@ type Snapshot struct {
 	IPHourSince       time.Time         `json:"ip_hour_since"`
 	IPHourUntil       time.Time         `json:"ip_hour_until"`
 	CollectedAt       *time.Time        `json:"collected_at"`
+	ResetAt           *time.Time        `json:"reset_at,omitempty"`
 	OldestCollectedAt *time.Time        `json:"oldest_collected_at"`
 	Totals            json.RawMessage   `json:"totals"`
 	Categories        json.RawMessage   `json:"categories"`
@@ -448,6 +472,7 @@ func (d DB) Snapshot(ctx context.Context, days int, now time.Time) (Snapshot, er
 	// 每种模式分别保留前100，避免轻量流量淹没增强模式的数据。
 	sql := fmt.Sprintf(`SELECT json_object(
   'collected_at',(SELECT max(last_success) FROM web_health),
+  'reset_at',(SELECT at FROM log_reset WHERE id=1),
   'oldest_collected_at',(SELECT CASE WHEN count(*)=count(last_success) THEN min(last_success) END FROM
     (SELECT source FROM web_cursor UNION SELECT source FROM web_health) LEFT JOIN web_health USING(source)),
   'totals',json((SELECT json_group_array(json_object('mode',mode,'outcome',outcome,'count',n)) FROM (SELECT mode,outcome,sum(n) n FROM web_total WHERE minute >= %[1]d AND minute < %[2]d AND category='' GROUP BY mode,outcome))),

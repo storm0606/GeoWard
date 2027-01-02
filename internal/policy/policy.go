@@ -19,17 +19,18 @@ const MaxConfigBytes = 4 << 20
 var ifaceRE = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,15}$`)
 
 type Config struct {
-	Mode       string         `json:"mode"`                // observe / allow / deny
-	HostWide   bool           `json:"host_wide,omitempty"` // 整机本地及DNAT所有协议，保留回复与必要控制报文
-	Interfaces []string       `json:"interfaces"`
-	Regions    []netip.Prefix `json:"regions"`
-	Trusted    []netip.Prefix `json:"trusted"`
-	Blocked    []netip.Prefix `json:"blocked"`
-	TCP        []string       `json:"tcp"`
-	UDP        []string       `json:"udp"`
-	ProxyTCP   []string       `json:"proxy_tcp,omitempty"`
-	ProxyUDP   []string       `json:"proxy_udp,omitempty"`
-	LogRate    int            `json:"log_rate"`
+	Mode         string         `json:"mode"`                    // observe / allow / deny
+	ObserveBasis string         `json:"observe_basis,omitempty"` // observe 下按白名单外或黑名单内模拟；空值兼容旧黑名单内观察
+	HostWide     bool           `json:"host_wide,omitempty"`     // 整机本地及DNAT所有协议，保留回复与必要控制报文
+	Interfaces   []string       `json:"interfaces"`
+	Regions      []netip.Prefix `json:"regions"`
+	Trusted      []netip.Prefix `json:"trusted"`
+	Blocked      []netip.Prefix `json:"blocked"`
+	TCP          []string       `json:"tcp"`
+	UDP          []string       `json:"udp"`
+	ProxyTCP     []string       `json:"proxy_tcp,omitempty"`
+	ProxyUDP     []string       `json:"proxy_udp,omitempty"`
+	LogRate      int            `json:"log_rate"`
 }
 
 func Decode(r io.Reader) (Config, error) {
@@ -117,6 +118,12 @@ func ports(values []string) (string, error) {
 func (c Config) Validate() error {
 	if c.Mode != "observe" && c.Mode != "allow" && c.Mode != "deny" {
 		return errors.New("mode 必须为 observe、allow 或 deny")
+	}
+	if c.ObserveBasis != "" && (c.Mode != "observe" || c.ObserveBasis != "allow" && c.ObserveBasis != "deny") {
+		return errors.New("观察依据只支持 observe 模式下 allow 或 deny")
+	}
+	if c.Mode == "observe" && c.ObserveBasis == "allow" && len(c.Regions) == 0 {
+		return errors.New("观察白名单外来源需要非空地域集合")
 	}
 	if len(c.Interfaces) == 0 || len(c.Interfaces) > 16 {
 		return errors.New("必须明确指定 1–16 个公网入站接口")
@@ -315,9 +322,9 @@ func (c Config) Render() (string, error) {
 		fmt.Fprintf(&b, "  %s saddr @blocked%s limit rate %d/second burst %d packets log prefix \"GeoWard %s \"\n", x, suffix, c.LogRate, c.LogRate, blockLabel)
 		fmt.Fprintf(&b, "  %s saddr @blocked%s counter name blocked_matches %s\n", x, suffix, verdict)
 	}
-	if c.Mode == "allow" {
+	if c.Mode == "allow" || c.Mode == "observe" && c.ObserveBasis == "allow" {
 		b.WriteString("  ip saddr @region4 return\n  ip6 saddr @region6 return\n")
-		fmt.Fprintf(&b, "  limit rate %d/second burst %d packets log prefix \"GeoWard geo \"\n  counter name geo_matches drop\n", c.LogRate, c.LogRate)
+		fmt.Fprintf(&b, "  limit rate %d/second burst %d packets log prefix \"GeoWard %s \"\n  counter name geo_matches %s\n", c.LogRate, c.LogRate, geoLabel, verdict)
 	} else {
 		for _, x := range []string{"ip", "ip6"} {
 			suffix := "4"

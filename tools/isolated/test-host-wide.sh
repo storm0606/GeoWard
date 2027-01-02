@@ -69,6 +69,20 @@ if docker exec "$x" wget -T2 -qO- "http://$si:18080"; then echo '非地域 IP �
 # 非地域源的真实出站连接回包正常。
 test "$(docker exec "$s" /work/nettest "$xi:36001")" = ping
 [[ "$before" = "$(docker exec "$s" nft -s list table ip legacy_nat; docker exec "$s" nft -s list table inet legacy_filter)" ]]
+# 从白名单切换到白名单外观察；所有先前被界卫拒绝的真实新连接应通过。
+sed 's/"mode":"allow"/"mode":"observe","observe_basis":"allow"/' "$build/policy.json" > "$build/observe.json"
+docker exec "$s" /work/geoward render --config /work/observe.json > "$build/observe.nft"
+{ printf 'delete table inet geoward\n'; cat "$build/observe.nft"; } | docker exec -i "$s" nft -c -f -
+{ printf 'delete table inet geoward\n'; cat "$build/observe.nft"; } | docker exec -i "$s" nft -f -
+for port in 36000 36999 38000; do
+ test "$(docker exec "$x" /work/nettest "$si:$port")" = ping
+ test "$(docker exec "$b" /work/nettest "$si:$port")" = ping
+done
+docker exec "$x" ping -c1 -W1 "$si" >/dev/null
+test "$(docker exec "$x" wget -T2 -qO- "http://$si:18080")" = ok
+test "$(docker exec "$x" wget -T2 -qO- "http://$si:8080")" = ok
+docker exec "$s" nft -s list table inet geoward | grep -q 'observe_geo'
+[[ "$before" = "$(docker exec "$s" nft -s list table ip legacy_nat; docker exec "$s" nft -s list table inet legacy_filter)" ]]
 # 既有 firewall 的拒绝仍有效：界卫仅 return，不是跨表强制放行。
 docker exec "$s" nft insert rule inet legacy_filter input ip saddr "$ai" tcp dport 8080 drop
 if docker exec "$a" wget -T2 -qO- "http://$si:8080"; then echo '界卫绕过原有防火墙拒绝'; exit 1; fi
@@ -76,4 +90,4 @@ docker exec "$s" nft delete table inet geoward
 docker exec "$s" nft list table ip legacy_nat >/dev/null
 docker exec "$s" nft list table inet legacy_filter >/dev/null
 test "$(docker exec "$x" /work/nettest "$si:36999")" = ping
-echo '整机 ICMP 允许/拒绝、真实 UDP REDIRECT 跳跃首/中/尾端口、管理保险例外隔离、TCP DNAT/SNAT 转发、外连回包、既有 nft 拒绝及撤销保留旧表：全部通过'
+echo '整机观察通过非地域真实流量、ICMP 允许/拒绝、真实 UDP REDIRECT 跳跃首/中/尾端口、管理保险例外隔离、TCP DNAT/SNAT 转发、外连回包、既有 nft 拒绝及撤销保留旧表：全部通过'

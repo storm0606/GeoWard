@@ -28,6 +28,7 @@ const schema = `
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
 PRAGMA busy_timeout=5000;
+CREATE TABLE IF NOT EXISTS log_reset(id INTEGER PRIMARY KEY CHECK(id=1),cutoff_us INTEGER NOT NULL,at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS checkpoint (id INTEGER PRIMARY KEY CHECK(id=1),cursor TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS collector_health (id INTEGER PRIMARY KEY CHECK(id=1),last_success TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS seen (cursor TEXT PRIMARY KEY, ts INTEGER NOT NULL) WITHOUT ROWID;
@@ -105,7 +106,7 @@ func (d DB) Write(ctx context.Context, rows []Row, last string, now time.Time) e
 		v := r.Event
 		ts := v.At.Unix()
 		minute := ts / 60 * 60
-		fmt.Fprintf(&b, "DELETE FROM gate; INSERT OR IGNORE INTO seen VALUES(%s,%d); INSERT INTO gate SELECT changes();\n", textLit(r.Cursor), now.Unix())
+		fmt.Fprintf(&b, "DELETE FROM gate; INSERT OR IGNORE INTO seen SELECT %s,%d WHERE %d > coalesce((SELECT cutoff_us FROM log_reset WHERE id=1),0); INSERT INTO gate SELECT changes();\n", textLit(r.Cursor), now.Unix(), v.At.UnixMicro())
 		fmt.Fprintf(&b, "INSERT INTO totals SELECT %d,%s,1 FROM gate WHERE ok=1 ON CONFLICT(minute,reason) DO UPDATE SET n=n+1;\n", minute, textLit(v.Reason))
 		fmt.Fprintf(&b, "INSERT INTO ports SELECT %d,%s,%d,1 FROM gate WHERE ok=1 ON CONFLICT(minute,proto,port) DO UPDATE SET n=n+1;\n", minute, textLit(v.Protocol), v.Port)
 		fmt.Fprintf(&b, "INSERT INTO detail(ts,src,dst,sport,iface,proto,port,reason) SELECT %d,%s,%s,%d,%s,%s,%d,%s FROM gate WHERE ok=1;\n", ts, textLit(v.Source), textLit(v.Destination), v.SourcePort, textLit(v.Interface), textLit(v.Protocol), v.Port, textLit(v.Reason))
@@ -119,6 +120,15 @@ func (d DB) Write(ctx context.Context, rows []Row, last string, now time.Time) e
 	fmt.Fprintf(&b, "DELETE FROM totals WHERE minute<%d; DELETE FROM ports WHERE minute<%d; DELETE FROM seen WHERE ts<%d; DELETE FROM detail WHERE ts<%d;\n", cutoff, cutoff, now.Add(-2*time.Hour).Unix(), cutoff)
 	b.WriteString("DELETE FROM detail WHERE (ts,id)<(SELECT ts,id FROM detail ORDER BY ts DESC,id DESC LIMIT 1 OFFSET 19999); COMMIT;\n")
 	_, e := d.query(ctx, b.String(), false)
+	return e
+}
+
+// Reset 仅清空本地衍生统计，事务保留 journal checkpoint；迟到旧事件由写入水位过滤。
+func (d DB) Reset(ctx context.Context, cutoff time.Time) error {
+	if cutoff.IsZero() || cutoff.UnixMicro() <= 0 {
+		return errors.New("无效检测重置时间")
+	}
+	_, e := d.query(ctx, fmt.Sprintf("BEGIN IMMEDIATE; DELETE FROM seen; DELETE FROM totals; DELETE FROM ports; DELETE FROM detail; INSERT INTO log_reset VALUES(1,%d,%s) ON CONFLICT(id) DO UPDATE SET cutoff_us=excluded.cutoff_us,at=excluded.at; COMMIT;", cutoff.UnixMicro(), textLit(cutoff.UTC().Format(time.RFC3339Nano))), false)
 	return e
 }
 
@@ -166,6 +176,7 @@ type Snapshot struct {
 	Generated   time.Time       `json:"generated"`
 	Until       time.Time       `json:"until"`
 	CollectedAt *time.Time      `json:"collected_at"`
+	ResetAt     *time.Time      `json:"reset_at,omitempty"`
 	Sampled     int64           `json:"sampled"`
 	Reasons     json.RawMessage `json:"reasons"`
 	Ports       json.RawMessage `json:"ports"`
@@ -185,6 +196,7 @@ func (d DB) Snapshot(ctx context.Context, days int, now time.Time) (Snapshot, er
 	// 结束边界排除尚未结束的桶。桶内只有汇总值，无法按快照秒数拆分。
 	sql := fmt.Sprintf(`SELECT json_object(
   'collected_at',(SELECT last_success FROM collector_health WHERE id=1),
+  'reset_at',(SELECT at FROM log_reset WHERE id=1),
   'sampled',(SELECT coalesce(sum(n),0) FROM totals WHERE minute >= %[1]d AND minute < %[2]d),
   'reasons',json((SELECT json_group_array(json_object('reason',reason,'count',n)) FROM (SELECT reason,sum(n) n FROM totals WHERE minute >= %[1]d AND minute < %[2]d GROUP BY reason ORDER BY n DESC,reason))),
   'ports',json((SELECT json_group_array(json_object('proto',proto,'port',port,'count',n)) FROM (SELECT proto,port,sum(n) n FROM ports WHERE minute >= %[1]d AND minute < %[2]d GROUP BY proto,port ORDER BY n DESC,proto,port LIMIT 100))),
